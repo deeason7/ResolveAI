@@ -1,6 +1,7 @@
 """Durable intent, independent claims, fencing and admission on PostgreSQL."""
 
 import asyncio
+import uuid
 from datetime import datetime
 
 import pytest
@@ -293,23 +294,28 @@ async def test_additive_upgrade_preserves_cases_without_fabricating_legacy_jobs(
     sessions = async_sessionmaker(
         postgres_database.engine, class_=AsyncSession, expire_on_commit=False
     )
-    async with sessions() as session:
-        case = Complaint(narrative="Legacy pending work", case_version=3, input_revision=2)
-        session.add(case)
-        await session.commit()
+    case_id = uuid.uuid4()
+    async with postgres_database.engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO complaints (id, narrative, case_version, input_revision, created_at, updated_at)"
+                " VALUES (:id, 'Legacy pending work', 3, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            ),
+            {"id": case_id},
+        )
     await postgres_database.upgrade()
     async with sessions() as reader:
-        restored = await reader.get(Complaint, case.id)
+        restored = await reader.get(Complaint, case_id)
         assert (restored.case_version, restored.input_revision) == (3, 2)
         assert (await reader.exec(select(Job))).all() == []
 
 
 async def test_downgrade_refuses_to_erase_job_history(postgres_database, pg_sessionmaker):
     _, job = await seed(pg_sessionmaker)
+    async with pg_sessionmaker() as session:
+        revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
     with pytest.raises(pytest.fail.Exception, match="Refusing to remove durable job history"):
         await postgres_database.downgrade("e6b4a9d2c705")
     async with pg_sessionmaker() as session:
         assert await session.get(Job, job.id) is not None
-        assert (
-            await session.scalar(text("SELECT version_num FROM alembic_version")) == "f7c5b0e3d816"
-        )
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == revision

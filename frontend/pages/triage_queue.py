@@ -22,7 +22,8 @@ from classification import (
     classification_notice,
     triage_filter,
 )
-from theme import DEMO_HINT, SENTIMENT_BADGES
+from review import case_status_label
+from theme import SENTIMENT_BADGES
 
 STATUS_OPTIONS = [
     "all actionable",
@@ -80,6 +81,14 @@ def _filters() -> dict:
 
 def _queue_table(items: list[dict]) -> int | None:
     df = pd.DataFrame(items)
+    df["status"] = [
+        case_status_label(
+            item["status"],
+            delivered_at=item.get("response_delivered_at"),
+            closed_at=item.get("closed_at"),
+        )
+        for item in items
+    ]
     df["classification"] = [classification_label(item) for item in items]
     df["sentiment"] = df["sentiment"].map(SENTIMENT_BADGES).fillna("⚪ n/a")
     df["received"] = pd.to_datetime(df["date_received"].fillna(df["created_at"]))
@@ -129,17 +138,22 @@ def _action_panel(item: dict) -> None:
         st.write(item["narrative_preview"] + ("…" if len(item["narrative_preview"]) == 200 else ""))
         st.caption(classification_notice(item))
 
-        demo = api_client.is_demo()
         opener, trigger, hint = st.columns([1, 1, 2])
         if opener.button("🔍 Open detail", use_container_width=True):
             st.session_state["detail_complaint_id"] = item["id"]
             st.switch_page("pages/complaint_detail.py")
-        if trigger.button(
-            "⚙️ Generate resolution",
-            type="primary",
-            use_container_width=True,
-            disabled=demo or not can_generate(item),
-            help=DEMO_HINT if demo else "Complete classification or manual triage before drafting.",
+        role = (api_client.current_user() or {}).get("role")
+        staff = role in {"analyst", "admin"} and not api_client.is_demo()
+        if (
+            staff
+            and item["status"] in {"classified", "escalated", "needs_review"}
+            and trigger.button(
+                "⚙️ Generate resolution",
+                type="primary",
+                use_container_width=True,
+                disabled=not can_generate(item),
+                help="Complete classification or manual triage before drafting.",
+            )
         ):
             try:
                 api_client.generate_resolution(item["id"])

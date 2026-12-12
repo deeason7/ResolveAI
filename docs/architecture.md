@@ -77,17 +77,19 @@ outcome (`pending`, `succeeded`, `unavailable`, `manual`, or `legacy_unknown`) p
 source, staleness, attempt time, elapsed latency, and safe error category. Existing
 rows receive unknown provenance during migration; their labels remain unchanged.
 
-A new unavailable case moves to `needs_review` with null urgency/priority. Failed
+A new unavailable case has null urgency and priority and moves to `needs_review`
+after retries are exhausted. Failed
 reclassification retains prior labels/source, marks them stale and preserves its
 existing lifecycle. Neither path starts drafting or updates derived indexes.
 Generation and regeneration reject unavailable/stale inputs. Successful fallback
 records the actual provider and fallback flag. Task latency includes all attempts.
 
 The classification worker skips terminal/manual-source cases. Both workers reject
-stale case/input versions before inference and when persisting results. Job leases also fence
-expired worker results. The UI exposes a Needs triage filter
-and provenance notices; saved manual label editing remains separate work.
-See [classification rollout](classification.md) for classification provenance.
+stale case and input versions before inference and when persisting results. Job
+leases also fence expired worker results. Staff can use **Needs triage** to find
+unavailable cases and save labels for a specific case version. The API commits
+the labels, new input revision and attributed reason together.
+[Classification outcomes and rollout](classification.md)
 
 The resolution agent uses a bounded flow: gather context, draft, validate,
 regenerate with feedback, then return a draft or escalate after the retry limit.
@@ -112,11 +114,13 @@ human review, not a compliance certification.
 
 Approval requires the exact saved draft ID and displayed case version. A short
 case lock serializes decisions, while an immutable review event binds the reviewer
-to the text hash. Rejected drafts cannot later be approved. The displayed draft is
-read-only; saved human edits remain a separate workflow. New approvals use
-`response_approved`, with delivery and customer outcome unrecorded. Legacy
-`resolved` rows retain explicit unknown-outcome markers. See
-[product scope](product_scope.md) for the outcome boundary.
+to the text hash. Staff edits create immutable revisions with an author and reason.
+Staff can approve these drafts with explicit confirmation that automated checks
+were skipped. Export verifies the approval hash and records the exported revision.
+New approvals use `response_approved`. Simulated delivery and closure store their
+own timestamps and audited reasons, and closure requires an explicit outcome.
+Legacy `resolved` rows retain unknown-outcome markers.
+[Saved response workflow](review_concurrency.md#reviewer-behavior) · [Product scope](product_scope.md)
 
 ## Authentication and API conventions
 

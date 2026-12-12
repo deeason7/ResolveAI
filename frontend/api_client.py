@@ -218,6 +218,10 @@ def clear_session() -> None:
         _DEMO_KEY,
         "tour_step",
         "review_draft_snapshot",
+        "manual_response_editor",
+        "prepared_response_export",
+        "intake_saved_case_id",
+        "manual_triage_snapshot",
         "pending_job_requests",
     ):
         st.session_state.pop(key, None)
@@ -329,6 +333,28 @@ def get_complaint(complaint_id: str) -> dict:
     return _request("GET", f"/complaints/{complaint_id}").json()
 
 
+def save_manual_classification(
+    complaint_id: str,
+    *,
+    expected_case_version: int,
+    sentiment: str,
+    intent: str,
+    urgency: int,
+    reason: str,
+) -> dict:
+    return _request(
+        "PATCH",
+        f"/complaints/{complaint_id}/classification",
+        json={
+            "expected_case_version": expected_case_version,
+            "sentiment": sentiment,
+            "intent": intent,
+            "urgency": urgency,
+            "reason": reason,
+        },
+    ).json()
+
+
 def submit_complaint(payload: dict) -> dict:
     return _job_request("/complaints/", payload)
 
@@ -420,13 +446,82 @@ def list_revisions(complaint_id: str) -> list[dict]:
     return _request("GET", f"/resolutions/{complaint_id}/revisions").json()
 
 
-def approve_resolution(
-    complaint_id: str, *, resolution_id: str, expected_case_version: int
+def save_manual_resolution(
+    complaint_id: str,
+    *,
+    expected_case_version: int,
+    base_resolution_id: str | None,
+    draft_text: str,
+    reason: str,
 ) -> dict:
     return _request(
         "POST",
+        f"/resolutions/{complaint_id}/manual",
+        json={
+            "expected_case_version": expected_case_version,
+            "base_resolution_id": base_resolution_id,
+            "draft_text": draft_text,
+            "reason": reason,
+        },
+    ).json()
+
+
+def approve_resolution(
+    complaint_id: str,
+    *,
+    resolution_id: str,
+    expected_case_version: int,
+    confirm_manual_review: bool = False,
+) -> dict:
+    payload = {"resolution_id": resolution_id, "expected_case_version": expected_case_version}
+    if confirm_manual_review:
+        payload["confirm_manual_review"] = True
+    return _request(
+        "POST",
         f"/resolutions/{complaint_id}/approve",
+        json=payload,
+    ).json()
+
+
+def export_resolution(
+    complaint_id: str, *, resolution_id: str, expected_case_version: int
+) -> bytes:
+    response = _request(
+        "POST",
+        f"/resolutions/{complaint_id}/export",
         json={"resolution_id": resolution_id, "expected_case_version": expected_case_version},
+    )
+    if response.headers.get("content-type", "").split(";", 1)[0].lower() != "text/plain":
+        raise ApiError(502, "The server returned an invalid response export.")
+    return response.content
+
+
+def simulate_delivery(
+    complaint_id: str, *, resolution_id: str, expected_case_version: int, reason: str
+) -> dict:
+    return _request(
+        "POST",
+        f"/resolutions/{complaint_id}/simulate-delivery",
+        json={
+            "resolution_id": resolution_id,
+            "expected_case_version": expected_case_version,
+            "reason": reason,
+        },
+    ).json()
+
+
+def close_case(
+    complaint_id: str, *, resolution_id: str, expected_case_version: int, reason: str, outcome: str
+) -> dict:
+    return _request(
+        "POST",
+        f"/resolutions/{complaint_id}/close-case",
+        json={
+            "resolution_id": resolution_id,
+            "expected_case_version": expected_case_version,
+            "reason": reason,
+            "outcome": outcome,
+        },
     ).json()
 
 

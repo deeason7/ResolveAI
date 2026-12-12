@@ -10,6 +10,9 @@ OUTCOME_LABELS = {
     "legacy_unknown": "Legacy labels — provenance unknown",
 }
 
+TRIAGE_SNAPSHOT_KEY = "manual_triage_snapshot"
+TRIAGE_STATUSES = {"pending", "classified", "escalated", "agent_triggered", "needs_review"}
+
 
 def classification_label(case: dict) -> str:
     outcome = case.get("classification_outcome", "legacy_unknown")
@@ -55,3 +58,25 @@ def can_generate(case: dict) -> bool:
         and not case.get("classification_stale", False)
         and case.get("urgency") is not None
     )
+
+
+def can_manually_triage(case: dict, *, role: str | None, demo: bool) -> bool:
+    version = case.get("case_version")
+    return (
+        not demo
+        and role in {"analyst", "admin"}
+        and case.get("status") in TRIAGE_STATUSES
+        and type(version) is int
+        and version >= 1
+    )
+
+
+def displayed_triage(state, case: dict, *, reload: bool = False) -> dict:
+    """Pin the version presented with the form, including on submission reruns."""
+    snapshot = state.get(TRIAGE_SNAPSHOT_KEY)
+    if reload or snapshot is None or snapshot["id"] != case["id"]:
+        snapshot = {
+            key: case.get(key) for key in ("id", "case_version", "sentiment", "intent", "urgency")
+        }
+        state[TRIAGE_SNAPSHOT_KEY] = snapshot
+    return snapshot

@@ -51,6 +51,21 @@ def test_missing_or_invalid_identity_disables_review(draft):
     assert review.review_identity(draft) is None
 
 
+def test_manual_draft_identity_binds_current_case_and_displayed_base():
+    case = {"id": "case", "case_version": 7}
+    draft = {"id": "shown-draft", "complaint_id": "case", "case_version": 7}
+    assert review.manual_draft_identity(case, None) == {
+        "base_resolution_id": None,
+        "expected_case_version": 7,
+    }
+    assert review.manual_draft_identity(case, draft) == {
+        "base_resolution_id": "shown-draft",
+        "expected_case_version": 7,
+    }
+    assert review.manual_draft_identity({**case, "case_version": 8}, draft) is None
+    assert review.manual_draft_identity({**case, "id": "other-case"}, draft) is None
+
+
 @pytest.mark.parametrize("action", ["approve", "reject"])
 def test_api_sends_displayed_identity_and_does_not_retry_conflicts(frontend, monkeypatch, action):
     module, state = frontend
@@ -75,13 +90,73 @@ def test_api_sends_displayed_identity_and_does_not_retry_conflicts(frontend, mon
     assert "Reload" in review.review_error(caught.value)
 
 
+def test_manual_review_and_export_send_exact_saved_identity_and_text(frontend, monkeypatch):
+    module, _ = frontend
+    requests = []
+    text = "\n A response with café and a final newline.\n"
+
+    def handler(request):
+        requests.append((request.url.path, json.loads(request.content)))
+        if request.url.path.endswith("/export"):
+            return httpx.Response(
+                200,
+                content=text.encode("utf-8"),
+                headers={"content-type": "text/plain; charset=utf-8"},
+            )
+        return httpx.Response(200, json={"id": "draft"})
+
+    transport(module, monkeypatch, handler)
+    module.save_manual_resolution(
+        "case",
+        expected_case_version=7,
+        base_resolution_id=None,
+        draft_text=text,
+        reason="Correction",
+    )
+    module.approve_resolution(
+        "case", resolution_id="draft", expected_case_version=8, confirm_manual_review=True
+    )
+    assert module.export_resolution(
+        "case", resolution_id="draft", expected_case_version=9
+    ) == text.encode("utf-8")
+    assert requests == [
+        (
+            "/api/v1/resolutions/case/manual",
+            {
+                "expected_case_version": 7,
+                "base_resolution_id": None,
+                "draft_text": text,
+                "reason": "Correction",
+            },
+        ),
+        (
+            "/api/v1/resolutions/case/approve",
+            {"resolution_id": "draft", "expected_case_version": 8, "confirm_manual_review": True},
+        ),
+        ("/api/v1/resolutions/case/export", {"resolution_id": "draft", "expected_case_version": 9}),
+    ]
+
+
+def test_export_rejects_unexpected_success_response_format(frontend, monkeypatch):
+    module, _ = frontend
+    transport(
+        module, monkeypatch, lambda _request: httpx.Response(200, json={"unexpected": "json"})
+    )
+    with pytest.raises(module.ApiError, match="invalid response export"):
+        module.export_resolution("case", resolution_id="draft", expected_case_version=9)
+
+
 def test_approval_label_does_not_claim_delivery_and_logout_clears_snapshot(frontend):
     module, state = frontend
     assert "unrecorded" in review.case_status_label("response_approved")
     assert "unknown" in review.case_status_label("resolved")
     state[review.SNAPSHOT_KEY] = {"draft_text": "saved text"}
+    state[review.EDITOR_KEY] = {"draft_text": "unsaved edit"}
+    state[review.EXPORT_KEY] = {"content": b"saved text"}
     module.clear_session()
     assert review.SNAPSHOT_KEY not in state
+    assert review.EDITOR_KEY not in state
+    assert review.EXPORT_KEY not in state
     assert (
         review.review_error(SimpleNamespace(status_code=503, detail="Unavailable")) == "Unavailable"
     )
