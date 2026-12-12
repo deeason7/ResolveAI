@@ -41,7 +41,7 @@ jobs:
         run: uv run pytest tests/ -q
 
   docker-build:
-    # Catches Dockerfile rot without booting the stack.
+    # Builds the API and dashboard images used by Compose.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +49,15 @@ jobs:
         run: cp .env.example .env
       - name: Build images
         run: docker compose build api frontend
+
+  space-image-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the Space image from the root Dockerfile
+        run: docker build --tag resolveai-space:ci .
 
   postgres-integration:
     runs-on: ubuntu-latest

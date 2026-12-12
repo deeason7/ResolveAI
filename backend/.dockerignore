@@ -1,0 +1,20 @@
+# The Compose API and workers use the application and Alembic migrations.
+*
+!app/
+!alembic/
+!alembic.ini
+!pyproject.toml
+
+# Keep local configuration and generated artifacts out of source directories.
+**/.*
+**/venv/
+**/__pycache__/
+**/*.py[co]
+**/*.egg-info/
+**/tests/
+**/test-results/
+**/backups/
+**/secrets.*
+**/credentials.*
+**/*.pem
+**/*.key

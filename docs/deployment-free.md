@@ -84,10 +84,10 @@ restarts independently). To deploy:
 
 1. **Create a Space** with the Docker SDK and hardware appropriate to the workload.
 2. **Give it the code.** Add the Space as a git remote and push the `deploy`
-   branch to it (the Space builds from its own repo root, which is why the
-   `Dockerfile` lives at the repo root):
+   branch to it. Replace `YOUR_HF_USER` and `YOUR_SPACE` with the target Space
+   coordinates. The Space builds from the repository root.
    ```bash
-   git remote add space https://huggingface.co/spaces/<user>/<space>
+   git remote add space https://huggingface.co/spaces/YOUR_HF_USER/YOUR_SPACE
    git push --force space deploy:main
    ```
    Only the first push is manual — after that, releases ship themselves
@@ -209,12 +209,11 @@ git checkout main && git merge --no-ff develop
 git tag -a v1.4.0 -m "..." && git push origin main --tags
 ```
 
-The workflow re-runs lint, tests and Compose image builds, refuses to ship a tag that
-isn't on `main`, merges the tagged commit into `deploy`, and force-pushes
-`deploy` to the Space's `main` to trigger a rebuild. Merging to `main` on its own
-deploys nothing; the tag triggers remote publication. The gate does not currently
-build/test the root hosting Dockerfile or verify post-deploy readiness; do not
-equate a successful Git push with a healthy deployed workflow.
+The workflow runs lint, tests, Compose image builds, and a separate build of the
+root Space Dockerfile. After those checks pass, it requires the tagged commit to
+be on `main`, merges the commit into `deploy`, then force-pushes `deploy` to the
+Space's `main` to trigger a rebuild. The tag triggers remote publication. Space
+startup and post-deploy readiness still need verification after publication.
 
 It needs one secret, `HF_TOKEN` — a Hugging Face token with **write** access to
 the Space, under *Settings → Secrets and variables → Actions*. Without it the

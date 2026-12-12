@@ -20,9 +20,7 @@ concurrency:
 
 jobs:
   verify:
-    # The same lint + tests + image build every branch gets. The docker-build
-    # job earns its keep here: the Space builds this exact root Dockerfile, so
-    # catching rot now beats catching it in prod four minutes later.
+    # Reuse the lint, tests, Compose builds, and root Space image build.
     uses: ./.github/workflows/ci.yml
 
   deploy:
