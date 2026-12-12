@@ -1,17 +1,31 @@
 # Running tests
 
-Run commands from `backend/` with the development dependencies installed.
+Run these commands from `backend/` with uv 0.13.7 and Python 3.11 available.
 
 ```sh
-python -m pytest tests/ -q
-python -m ruff check . ../frontend ../scripts
-python -m ruff format --check . ../frontend ../scripts
+uv sync --locked --extra dev --python 3.11
+uv run --no-sync pytest tests/ -q
+uv run --no-sync ruff check . ../frontend ../scripts
+uv run --no-sync ruff format --check . ../frontend ../scripts
 ```
 
 The default suite uses a temporary SQLite file with foreign keys enabled and
 in-process service fakes. PostgreSQL tests are skipped unless `--run-postgres`
 is supplied. No database service is needed for the default run. SQLite and mocks
 do not establish PostgreSQL migration or transaction behavior.
+
+When dependency inputs change, run these commands from the repository root and
+review the resulting lockfile diffs with the input changes.
+
+```sh
+uv lock --project backend --python 3.11
+uv pip compile --quiet --universal --python-version 3.11 --generate-hashes \
+  --no-annotate --no-header --output-file frontend/requirements.txt frontend/requirements.in
+```
+
+The API and Space use `backend/uv.lock`. The Dashboard uses the generated,
+hash-checked `frontend/requirements.txt` in Docker and Streamlit Community Cloud.
+[Streamlit dependency discovery](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies)
 
 ## Disposable PostgreSQL
 
@@ -33,7 +47,7 @@ Wait for `pg_isready` to report that it is accepting connections, then run:
 ```sh
 TEST_DATABASE_URL='postgresql+asyncpg://resolveai_test:test-only-password@127.0.0.1:55432/resolveai_test_local' \
 TEST_DATABASE_ALLOW_RESET=yes \
-python -m pytest tests/integration/ --run-postgres -m postgres -q
+uv run --no-sync pytest tests/integration/ --run-postgres -m postgres -q
 ```
 
 Every integration test **drops and recreates the entire public schema** in its

@@ -63,10 +63,8 @@ Create each service, then collect its connection details into a local
 - **Neon** → copy the connection string. Swap the driver to `postgresql+asyncpg://`
   and **drop** the `?sslmode=require` query (asyncpg ignores it); TLS is applied by
   `DB_REQUIRE_SSL=true` instead.
-- **Upstash** → copy the `rediss://` URL as-is. The `rediss` scheme turns on TLS
-  automatically. The `.env.free` cadence knobs (`WORKER_BLOCK_MS=30000`,
-  `WORKER_RECLAIM_EVERY=4`) reduce idle polling. Measure actual commands and
-  compare them with your plan; this is not a quota guarantee.
+- **Upstash** → use the `rediss://` URL for TLS. Redis serves authentication
+  and request limits. The durable workers poll PostgreSQL at `JOB_POLL_SECONDS`.
 - **Qdrant Cloud** → copy the cluster URL into `QDRANT_URL` and the key into
   `QDRANT_API_KEY`.
 - **Neo4j Aura** → save the generated password at creation (shown once), then copy
@@ -152,17 +150,18 @@ PY
 .venv/bin/python ../graph_seed/seed_graph.py --limit 500
 ```
 
-Inspect stage output and persisted state before retrying. The download/extraction
-and import paths have known interruption and batch-size limits; do not infer a
-complete import from the existence of a nonempty output file.
+Inspect stage output and persisted state before retrying. The download,
+extraction, and import paths have known interruption limits. Verify the expected
+source and import counts before using a partially downloaded file.
 
 ---
 
 ## 4. Frontend → Streamlit Community Cloud
 
 1. **New app** from your GitHub repo, branch **`deploy`**, main file
-   `frontend/app.py`. `frontend/requirements.txt` and `.streamlit/config.toml`
-   are picked up automatically.
+   `frontend/app.py`. Select Python 3.11 in **Advanced settings**.
+   Streamlit reads `frontend/requirements.txt` and `.streamlit/config.toml`.
+   [Streamlit deployment setup](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 2. **Set the secret.** In *Advanced settings → Secrets*, paste (see
    `.streamlit/secrets.toml.example`):
    ```toml
@@ -178,6 +177,25 @@ complete import from the existence of a nonempty output file.
 ---
 
 ## 5. Verify end to end
+
+### Rehearse on staging
+
+Use a separate staging Space and Streamlit app for the same candidate revision.
+Give staging its own PostgreSQL and Redis targets, derived stores and application
+secrets. Point Streamlit's `API_URL` at the staging Space. Set the candidate
+branch explicitly for the staging dashboard. The `v*` release workflow targets
+the existing hosted deployment.
+
+Before promotion, record the candidate SHA and the installed migration revision.
+Rehearse a backup and restore, then exercise intake through closure in a browser
+with synthetic data and inference disabled. Verify viewer permissions, job
+progress after a worker restart, and API behavior during a dependency outage.
+For an existing database with legacy stream work, rehearse reconciliation with
+representative synthetic or sanitized fixtures. Record the rollback or forward
+recovery sequence before the live cutover.
+[Queue reconciliation](jobs.md#plan-and-apply-reconciliation) · [Backup and recovery](backup_recovery.md)
+
+### Smoke the hosted demo
 
 Open the Streamlit URL with an explicitly provisioned viewer account for browsing
 and a staff account for the synthetic write checks. Registration does not grant
@@ -202,11 +220,13 @@ cold start may require another attempt. Do not disable certificate verification.
 ## Releasing
 
 `deploy` is `main` plus the front-matter above — nothing else. Pushing a version
-tag hands the rest to CI (`.github/workflows/deploy.yml`):
+tag hands the rest to CI (`.github/workflows/deploy.yml`). After the release
+review, set `RELEASE_TAG` to the selected unused `v*` tag and `RELEASE_SHA` to
+the tested commit on `main`. Publish that tag explicitly.
 
 ```bash
-git checkout main && git merge --no-ff develop
-git tag -a v1.4.0 -m "..." && git push origin main --tags
+git tag -a "$RELEASE_TAG" -m "ResolveAI $RELEASE_TAG" "$RELEASE_SHA" &&
+  git push origin "refs/tags/$RELEASE_TAG"
 ```
 
 The workflow runs lint, tests, Compose image builds, and a separate build of the

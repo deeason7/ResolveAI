@@ -4,6 +4,7 @@
 !alembic/
 !alembic.ini
 !pyproject.toml
+!uv.lock
 
 # Keep local configuration and generated artifacts out of source directories.
 **/.*

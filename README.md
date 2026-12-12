@@ -150,9 +150,10 @@ docker compose up -d classification-worker resolution-worker index-worker
 
 ```bash
 cd backend
-python -m pytest tests/ -v
-python -m ruff check . ../frontend ../scripts
-python -m ruff format --check . ../frontend ../scripts
+uv sync --locked --extra dev --python 3.11
+uv run --no-sync pytest tests/ -v
+uv run --no-sync ruff check . ../frontend ../scripts
+uv run --no-sync ruff format --check . ../frontend ../scripts
 ```
 
 The dated baseline at commit `0e75774` passed 543 backend tests with 11 warnings on
