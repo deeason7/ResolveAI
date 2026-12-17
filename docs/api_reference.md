@@ -5,8 +5,9 @@ Summary of every endpoint. Interactive schemas live at
 the territory. All routes are prefixed `/api/v1`.
 
 **Auth model:** register/login return a short-lived bearer access token and
-set a rotating httpOnly refresh cookie. Everything below except
-register/login/refresh/health requires `Authorization: Bearer <token>`.
+set a rotating httpOnly refresh cookie. Account routes use
+`Authorization: Bearer <access-token>`. Registration, login, refresh and
+liveness are public. Readiness uses its own bearer token.
 Reads require an account because the corpus contains consumer narratives;
 bulk import additionally requires the `admin` role.
 
@@ -147,7 +148,22 @@ that exact retry request returns the accepted generation without multiplying wor
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/health` | Service health summary (used by the container healthcheck) |
+| GET | `/health` | Process liveness as `{"status":"ok"}` (used by the container healthcheck) |
+| GET | `/ready` | `200` ready or `503` with the running revision and the PostgreSQL, schema and Redis results |
+
+`/health` sends `Cache-Control: no-store` and an opaque `X-ResolveAI-Process`
+header. The identifier stays stable for the lifetime of the API process and
+helps correlate cold starts and restarts.
+
+Configure `READINESS_TOKEN` as a backend secret and pass it as
+`Authorization: Bearer <token>` on `/ready`. The route returns `404` when
+disabled and `401` for a missing or invalid token when enabled. The readiness
+response includes the packaged build revision and checks PostgreSQL connectivity,
+the recorded Alembic revisions against the packaged heads, and native Redis
+`PING`. Source checkouts can set `BUILD_REVISION` when no packaged marker is
+available. The body exposes only the revision and statuses. Verify the expected
+revision, worker progress and downstream application behavior during release
+smoke tests.
 
 ## Conventions worth knowing
 
@@ -160,7 +176,7 @@ that exact retry request returns the accepted generation without multiplying wor
 - **202 means async**: generate/reject queue work for the resolution
   worker — poll the resolution endpoints or watch the dashboard.
 - Validation errors are FastAPI-standard 422s with field-level detail.
-- **Rate limits**: 200/min globally, tightened to 20/min on `/auth/login` and
+- **Rate limits**: 200/min for account and business routes, tightened to 20/min on `/auth/login` and
   `/auth/register` (each attempt costs a bcrypt verify) and 10/min on the
   workspace enqueue routes. Over the line is a 429.
 - **Login is deliberately uninformative**: an unknown address and a wrong

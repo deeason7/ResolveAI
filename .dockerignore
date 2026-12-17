@@ -8,6 +8,7 @@ backend/*
 !backend/alembic.ini
 !backend/pyproject.toml
 !backend/uv.lock
+!backend/BUILD_REVISION
 
 # Keep local configuration and generated artifacts out of source directories.
 **/.*

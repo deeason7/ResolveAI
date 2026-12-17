@@ -47,6 +47,10 @@ RUN uv sync --locked --no-install-project --extra space --no-cache
 # Application code, then the process-supervisor config.
 COPY backend/ ./
 COPY supervisord.conf /etc/supervisor/supervisord.conf
+ARG BUILD_REVISION
+RUN if [ ! -f BUILD_REVISION ] && [ -n "$BUILD_REVISION" ]; then \
+      printf '%s\n' "$BUILD_REVISION" > BUILD_REVISION; \
+    fi
 
 # HF Spaces run the container as a non-root uid 1000. Own the app dir and the
 # model cache so sentence-transformers downloads and supervisor logs can write.

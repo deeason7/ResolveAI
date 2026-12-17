@@ -64,7 +64,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build the Space image from the root Dockerfile
-        run: docker build --tag resolveai-space:ci .
+        run: |
+          revision=$(git rev-parse HEAD)
+          docker build --build-arg BUILD_REVISION="$revision" --tag resolveai-space:ci .
+          test "$(docker run --rm --entrypoint cat resolveai-space:ci /app/BUILD_REVISION)" = "$revision"
 
   postgres-integration:
     runs-on: ubuntu-latest
