@@ -154,7 +154,7 @@ source and import counts before using a partially downloaded file.
 
 ## 4. Frontend → Streamlit Community Cloud
 
-1. **New app** from your GitHub repo, branch **`deploy`**, main file
+1. **New app** from your GitHub repo, reviewed dashboard branch, main file
    `frontend/app.py`. Select Python 3.11 in **Advanced settings**.
    Streamlit reads `frontend/requirements.txt` and `.streamlit/config.toml`.
    [Streamlit deployment setup](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
@@ -242,7 +242,16 @@ See [job ownership and retries](jobs.md#ownership-and-retries).
 
 ## Releasing
 
-Complete the rehearsal before tagging. Set `RELEASE_SHA` to the reviewed
+Check the actual Streamlit source branch before pushing. If it follows
+`main`, first integrate a tested release that retains the incumbent
+dashboard and dependency files. Run [both client checks](testing.md#deployment-verification).
+Verify that the current dashboard can still sign in and refresh against
+the new API before advancing the frontend. A deployment branch push alone
+does not establish which client or backend is serving.
+
+Configure `HF_TOKEN` with Space write access and a separate `READINESS_TOKEN`
+in GitHub Actions secrets. The Space needs the same readiness secret.
+Keep both out of the repository. Complete the rehearsal before tagging. Set `RELEASE_SHA` to the reviewed
 commit on `origin/main` and `RELEASE_TAG` to a new version tag beginning
 with `v`. Pushing that tag triggers the
 [release workflow](../.github/workflows/deploy.yml).
@@ -263,14 +272,20 @@ prepared commit retains the Space front matter, records the source SHA in
 to the Space triggers a rebuild. After the build, verify the protected
 readiness response and repeat the approved browser and job checks.
 
-It needs one secret, `HF_TOKEN` — a Hugging Face token with **write** access to
-the Space, under *Settings → Secrets and variables → Actions*. Without it the
-job fails at the publication step. Inspect remote branch and hosting state
-before retrying a failed release.
+The workflow checks the running source SHA, PostgreSQL, schema, Redis
+and access settings for up to 15 minutes. Inspect the run summary for the
+source and destination commits. A successful API check still requires
+the viewer and staff browser rehearsals before UI promotion.
 
-A merge conflict fails the run; inspect the actual conflicting paths, which may
-include `README.md` where the front-matter lives. Fix it locally, push `deploy`, and
-re-run the workflow from the Actions tab.
+The first conversion accepts only the reviewed legacy deployment tip.
+Later releases verify the previous stamped tree and ancestry, then derive
+the new tree without merging application files. Both pushes require a
+fast-forward. If GitHub advances but the Space push fails, inspect the
+two remote tips and rerun the same release. The generator reuses the
+existing commit when source and tree match. If either history diverges,
+stop and review the unexpected changes. Never force-push to bypass the check.
+For failure after migration, preserve committed jobs and use a schema-compatible
+forward fix as described in [queue recovery](jobs.md#running-and-migration-boundary).
 
 ## Backups
 
