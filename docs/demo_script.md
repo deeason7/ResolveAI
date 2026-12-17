@@ -6,20 +6,19 @@ what a screen proves and where the implementation still needs work. See
 
 ## Pre-flight
 
-Use a disposable local environment for write demonstrations. Verify an explicitly
-provisioned staff account and a separate viewer account before presenting. A viewer
-must not be able to write through the API, even if it bypasses the UI.
+Use a disposable local environment for write demonstrations. Follow the
+[local setup](../README.md#local-setup) and provision separate
+[staff and viewer accounts](access.md). Verify that the API rejects viewer
+writes.
 
 ```bash
 docker compose up -d
-docker compose exec -d api python -m app.workers.classification_worker
-docker compose exec -d api python -m app.workers.resolution_worker
+docker compose ps api frontend classification-worker resolution-worker index-worker
 ```
 
-Check the dashboard at `http://localhost:8511` and API docs at
-`http://localhost:8010/api/docs`. Confirm the selected provider: production examples
-skip local inference, while local Ollama requires the exported model. A live model
-call may use external quota or incur cost; do not demonstrate with personal data.
+Compose starts the three PostgreSQL workers as services. Check the dashboard
+at `http://localhost:8511` and API docs at `http://localhost:8010/api/docs`.
+Verify the configured inference provider and use synthetic data for model calls.
 
 ## Read-only walkthrough
 
@@ -35,8 +34,8 @@ call may use external quota or incur cost; do not demonstrate with personal data
 5. **Observatory:** inspect logged calls and their provider. Explain incomplete
    failure/cost coverage before interpreting a total.
 
-The public demo's hosting and account state must be verified for the revision
-being presented. A source-code change alone does not update a hosted deployment.
+Verify the serving revision and viewer access before using the hosted app.
+See [managed deployment checks](deployment-free.md#5-verify-end-to-end).
 
 ## Synthetic staff workflow
 
@@ -72,9 +71,10 @@ Record the case ID, then:
 
 ## Failure demonstration and cleanup
 
-Use controlled local provider stubs or a deliberately isolated test configuration
-for failure scenarios. The current Redis publication and replay paths have known
-transaction gaps; describe those rather than promising lossless recovery.
+Use controlled local provider stubs and isolated data for failure scenarios.
+Show the job's progress or recorded failure in Workspace. The
+[durable job runbook](jobs.md#ownership-and-retries) describes retry limits,
+worker leases and the possibility of repeat provider calls.
 
 Keep synthetic case IDs with the demo notes. Do not delete rows by a broad company
 name selector or approve a draft merely to tidy a demo. Reset only an explicitly

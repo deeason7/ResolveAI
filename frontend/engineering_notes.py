@@ -1,11 +1,8 @@
 """
 Per-page "under the hood" notes for the sidebar.
 
-The pages demo the product; this panel demos the engineering. Each page
-gets the architectural decisions behind it — what was chosen, what it beat,
-and why — so a visitor or an interviewer sees the reasoning, not just the
-pixels. Collapsed by default everywhere: business value leads, and the
-tour's final step points the curious here.
+The sidebar explains the implementation decisions and limits for each page.
+The notes are collapsed by default and linked from the final guided-tour step.
 """
 
 from __future__ import annotations
@@ -13,7 +10,7 @@ from __future__ import annotations
 import streamlit as st
 
 _STACK_FOOTER = (
-    "Stack: FastAPI · PostgreSQL · Redis Streams · Qdrant · Neo4j · Streamlit. "
+    "Stack: FastAPI · PostgreSQL · Redis · Qdrant · Neo4j · Streamlit. "
     "Ollama is optional; production examples use cloud inference. These notes describe "
     "implementation choices and limits, not verified production readiness."
 )
@@ -84,14 +81,13 @@ classification records no new label; retained previous labels are marked stale.
 into Python. A bounded response does not imply bounded query or memory use.
 """,
     "Workspace": """
-**Business state and queue state differ.** Case counts read PostgreSQL status;
-Redis supplies stream activity. The reads are not a single consistent snapshot,
-and response approval does not record delivery or a real customer outcome.
+**Case and job counts.** The board reads complaint status and durable job
+progress from PostgreSQL. Separate reads can see different points in time.
+Response approval records the reviewed text and decision.
 
-**Publication is not atomic.** Producers commit before publishing a versioned
-message; a crash between these steps can strand work. Workers fence stale results
-before persistence. Redis consumer groups still allow duplicate inference calls;
-durable jobs, leases and reconciliation remain unfinished.
+**Durable queue.** Case changes and job intent commit together. Workers claim
+jobs with a lease and verify that it remains valid before saving results.
+A retry can repeat an external provider call.
 
 **Bounded submission.** A staff batch request has a size cap, but existing queued
 work, retries and provider limits still determine completion time.
