@@ -107,8 +107,8 @@ Use Docker Engine/Desktop with Compose v2. Capacity depends on corpus size and
 whether local inference is enabled. Use synthetic data initially.
 
 ```bash
-git clone <repo-url>
-cd Resolve_AI
+git clone https://github.com/deeason7/ResolveAI.git
+cd ResolveAI
 cp .env.example .env
 # Set distinct random credentials and JWT secrets before starting.
 docker compose up -d

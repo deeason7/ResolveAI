@@ -80,6 +80,19 @@ docker stop resolveai-test-postgres
 CI runs integration tests as a separate job in the reusable workflow.
 Local success does not establish hosted CI success or branch-protection settings.
 
+## Deployment verification
+
+The reusable [CI workflow](../.github/workflows/ci.yml) covers lint, tests and
+Compose builds for `api` and `frontend`. Rehearse the root Space `Dockerfile`
+separately for a managed release.
+
+Use [managed end-to-end checks](deployment-free.md#5-verify-end-to-end) or
+[VM session checks](deployment.md#verify-session-transport-before-release)
+against the reviewed release. Record the deployed commit, schema revision,
+live browser sign-in and refresh results, and job completion for a synthetic
+case. Check hosted runtime diagnostics independently when a startup or worker
+transition fails.
+
 ## Dependency compatibility
 
 The application currently pins SQLModel 0.0.38 and the verified FastAPI 0.136.3 /

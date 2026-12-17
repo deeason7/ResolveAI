@@ -45,7 +45,7 @@ from the providers' published terms; the table describes component roles only.
 
 | Service | Holds |
 |---------|-------|
-| [Neon](https://neon.tech) | PostgreSQL business records |
+| [Neon](https://neon.tech) | PostgreSQL business records and durable jobs |
 | [Upstash](https://upstash.com) | Session state and request limits |
 | [Qdrant Cloud](https://cloud.qdrant.io) | Narrative embeddings |
 | [Neo4j Aura](https://neo4j.com/cloud/aura-free/) | Derived graph |
@@ -63,37 +63,27 @@ Create each service, then collect its connection details into a local
 - **Neon** → copy the connection string. Swap the driver to `postgresql+asyncpg://`
   and **drop** the `?sslmode=require` query (asyncpg ignores it); TLS is applied by
   `DB_REQUIRE_SSL=true` instead.
-- **Upstash** → copy the `rediss://` URL as-is. The `rediss` scheme turns on TLS
-  automatically. The `.env.free` cadence knobs (`WORKER_BLOCK_MS=30000`,
-  `WORKER_RECLAIM_EVERY=4`) reduce idle polling. Measure actual commands and
-  compare them with your plan; this is not a quota guarantee.
+- **Upstash** → copy the `rediss://` URL as-is for TLS. Redis handles
+  authentication state and request limits. The workers poll PostgreSQL for
+  durable jobs, with the interval configured by `JOB_POLL_SECONDS`.
 - **Qdrant Cloud** → copy the cluster URL into `QDRANT_URL` and the key into
   `QDRANT_API_KEY`.
-- **Neo4j Aura** → save the generated password at creation (shown once), then copy
-  the `neo4j+s://` URI. Aura ships **APOC Core**, which is all the graph code uses
-  (`apoc.path.subgraphAll`) — no extra plugins to enable.
+- **Neo4j Aura** → save the generated password and `neo4j+s://` URI. Set
+  `NEO4J_DATABASE` to the database name shown for the instance. Verify the
+  target supports `apoc.path.subgraphAll` for graph traversal.
 - **Groq** → copy the API key into `GROQ_API_KEY`.
 
 ---
 
 ## 2. Backend → Hugging Face Space
 
-The root `Dockerfile` builds one image that runs the API and three PostgreSQL job workers
-together under `supervisord` (this topology uses a single container; each program
-restarts independently). To deploy:
+The root `Dockerfile` builds a single image. `supervisord` runs the API and the
+classification, resolution and indexing workers as separate programs in that
+container.
 
-1. **Create a Space** with the Docker SDK and hardware appropriate to the workload.
-2. **Give it the code.** Add the Space as a git remote and push the `deploy`
-   branch to it (the Space builds from its own repo root, which is why the
-   `Dockerfile` lives at the repo root):
-   ```bash
-   git remote add space https://huggingface.co/spaces/<user>/<space>
-   git push --force space deploy:main
-   ```
-   Only the first push is manual — after that, releases ship themselves
-   (see *Releasing* below).
-3. **Add the front-matter.** HF needs a YAML header at the top of `README.md` on
-   the branch it builds. Prepend this on `deploy`:
+1. Create a Space with the Docker SDK and hardware appropriate to the workload.
+2. Add the Space front matter to the top of `README.md` on the revision it will
+   build. The deployed GitHub branch `deploy` carries this header.
    ```yaml
    ---
    title: ResolveAI
@@ -106,22 +96,25 @@ restarts independently). To deploy:
    ---
    ```
    `app_port: 7860` matches the `PORT` the Dockerfile sets and uvicorn binds.
-4. **Set the secrets.** In the Space's *Settings → Variables and secrets*, add
-   every key from your filled `.env.free` (DATABASE_URL, DB_REQUIRE_SSL, REDIS_URL,
-   QDRANT_URL/QDRANT_API_KEY, NEO4J_URI/USER/PASSWORD, GROQ_API_KEY, the JWT
-   secrets, ENVIRONMENT=production, and the two WORKER_* knobs).
-
-> Confirm the current hosting plan's idle/pause behavior. Paused workers do not
-> process queued complaints; a successful frontend load does not prove worker progress.
+3. Configure variables and secrets in the Space using `.env.free.example`.
+   Use `ENVIRONMENT=production`, `JOB_BACKEND=postgres` and
+   `LLM_SKIP_LOCAL=true` for this topology. Include `DB_REQUIRE_SSL`,
+   `NEO4J_DATABASE`, distinct JWT secrets and the database and provider
+   credentials. Keep credentials out of Git.
+4. Prepare the target schema and seed data as described below before publishing
+   the backend revision. Rehearse with isolated datastores and synthetic cases.
+   Use a separate Space when the account has one available, or run the image
+   with disposable services. The GitHub release workflow publishes to the live
+   Space. Verify the deployed runtime and network separately from the rehearsal.
 
 ---
 
 ## 3. Seed the managed backends (once, from your machine)
 
-`seed_all.sh` drives a local Compose stack, so it doesn't fit the all-managed
-topology. Instead, run the same five steps locally, pointed at the managed
-endpoints. You need the backend dev environment (`cd backend && pip install -e
-".[dev]"`).
+Run these steps locally against the new managed target with the backend
+development dependencies installed. The commands below use a virtual environment
+at `backend/.venv`. For an existing instance, follow the
+[durable-job cutover](jobs.md#running-and-migration-boundary) before migrating.
 
 ```bash
 # From the repo root: fill in the managed endpoints, then load them into the env.
@@ -179,42 +172,59 @@ complete import from the existence of a nonempty output file.
 
 ## 5. Verify end to end
 
-Open the Streamlit URL with an explicitly provisioned viewer account for browsing
-and a staff account for the synthetic write checks. Registration does not grant
-staff access. Then:
+Run these checks in an isolated rehearsal, then repeat them after release.
+Record the backend source SHA, frontend source SHA, database migration revision
+and each observed result.
 
-- The **Board** / **Triage** pages load complaints → Neon is connected.
-- **Workspace → enqueue a small classification batch** → PostgreSQL jobs + the Space's
-  classification worker are wired; watch a complaint move to *classified* /
-  *escalated*.
-- A complaint's **Similar** list returns matches → Qdrant Cloud is populated.
-- A **company profile** / graph view renders → Aura + APOC are working.
+1. Confirm the Space runtime and build logs show the expected revision.
+   `GET /api/v1/health` checks that the API process answers. Verify datastore
+   connectivity and job progress separately.
+2. In the browser, sign in with a provisioned viewer and open an uncached case.
+   Let the access token expire and reload an uncached case to exercise HTTPS
+   refresh. Log out and confirm the protected page asks for sign-in again.
+3. Sign in as staff in the rehearsal environment and queue a classification job
+   for a designated synthetic case. Watch its status, attempts and age in
+   **Workspace**. Check the final classification and draft with the expected
+   workflow, and inspect index job completion before checking the vector and
+   graph results for known records. Verify the worker logs if the job stalls.
+   Follow [account provisioning](access.md) to grant viewer and staff access.
 
-Sign in with a synthetic account, let its access token expire, then reload an
-uncached case to verify refresh over HTTPS. Log out and confirm sign-in is required
-again. These are deployment checks; the unit cookie tests are not browser or live
-hosting verification.
+### Cold starts and stalled jobs
 
-If a page reports "API unavailable or timed out", inspect the HTTPS `API_URL`
-secret, certificate and Space startup state. Requests have bounded timeouts, so a
-cold start may require another attempt. Do not disable certificate verification.
+A Streamlit page and its backend can start at different times. When the page
+reports an unavailable API or a timeout, record the time and inspect the
+Streamlit status, the Space runtime status and the Space build and application
+logs. Check the HTTPS `API_URL` and certificate if the Space reports it is
+running. Compare the first and subsequent response times with each platform's
+runtime state to distinguish a cold startup from an ongoing dependency failure.
+Keep certificate verification enabled.
+
+When the API answers and jobs stop progressing, inspect worker startup logs,
+PostgreSQL connectivity and the oldest unfinished job. The durable queue retains
+committed work while workers are paused. Once workers resume, they can claim
+available work and reclaim expired leases within the configured attempt budget.
+See [job ownership and retries](jobs.md#ownership-and-retries).
 
 ## Releasing
 
-`deploy` is `main` plus the front-matter above — nothing else. Pushing a version
-tag hands the rest to CI (`.github/workflows/deploy.yml`):
+Complete the rehearsal with the root `Dockerfile` and the reviewed commit
+before tagging. Set `RELEASE_SHA` to the reviewed commit on `origin/main` and
+`RELEASE_TAG` to a new version tag beginning with `v`. Pushing that tag triggers
+the [release workflow](../.github/workflows/deploy.yml).
 
 ```bash
-git checkout main && git merge --no-ff develop
-git tag -a v1.4.0 -m "..." && git push origin main --tags
+: "${RELEASE_SHA:?Set the reviewed commit SHA}" "${RELEASE_TAG:?Set a new v-prefixed release tag}"
+git fetch origin main &&
+  git merge-base --is-ancestor "$RELEASE_SHA" origin/main &&
+  git tag -a "$RELEASE_TAG" "$RELEASE_SHA" -m "Release $RELEASE_TAG" &&
+  git push origin "refs/tags/$RELEASE_TAG"
 ```
 
-The workflow re-runs lint, tests and Compose image builds, refuses to ship a tag that
-isn't on `main`, merges the tagged commit into `deploy`, and force-pushes
-`deploy` to the Space's `main` to trigger a rebuild. Merging to `main` on its own
-deploys nothing; the tag triggers remote publication. The gate does not currently
-build/test the root hosting Dockerfile or verify post-deploy readiness; do not
-equate a successful Git push with a healthy deployed workflow.
+The workflow runs lint, tests and the Compose API and frontend builds. It checks
+that the selected commit is on `main`, merges it into `deploy`, and publishes
+`deploy` to the Space's `main` to trigger a rebuild. Keep the Space front matter
+on `deploy`. Check the finished Space build and repeat the live browser and job
+checks above to verify the release.
 
 It needs one secret, `HF_TOKEN` — a Hugging Face token with **write** access to
 the Space, under *Settings → Secrets and variables → Actions*. Without it the
@@ -250,15 +260,12 @@ history survive restoration before relying on an archive.
 
 ## Capacity and inactivity
 
-Measure storage, Redis command usage and inference tokens against the selected
-plans. Polling settings reduce idle traffic but do not eliminate backlog growth or
-provider limits. Define an observable failure path for suspended services; a page
-load or `GET /health` only proves the process answered, not that datastores and
-workers are functioning.
-
-Check each provider's current pause, archival and deletion terms. Keep backups
-outside the provider and record recovery steps. Do not rely on scheduled keepalive
-requests as a guarantee against deletion or a substitute for a verified restore.
+Measure database connections and worker polling, storage, Redis command usage
+and inference tokens against the selected plans. Check each provider's current
+pause, archival and deletion terms and record how to resume service. Keep
+verified backups outside the provider. A successful scheduled request records
+that endpoint's response at one point in time. Use the runtime and job checks
+above to assess availability and worker progress.
 
 ## Revised account and archive procedures
 

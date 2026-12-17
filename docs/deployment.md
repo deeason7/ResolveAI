@@ -98,10 +98,12 @@ drafts or review history. Keep verified database backups outside the VM.
 
 ## Bring-up
 
-From the repo root on the server:
+For a fresh installation, clone the repository on the server and check out the
+reviewed release. Existing installations follow [Operations](#operations).
 
 ```bash
 git clone https://github.com/deeason7/ResolveAI.git && cd ResolveAI
+git switch --detach "${RELEASE_SHA:?Set the reviewed commit SHA}"
 
 cp .env.production.example .env.production
 # Edit .env.production: set DOMAIN + ACME_EMAIL, your GROQ_API_KEY, and a fresh
@@ -109,7 +111,10 @@ cp .env.production.example .env.production
 # Keep the paired values in sync (POSTGRES_PASSWORD/DATABASE_URL,
 # REDIS_PASSWORD/REDIS_URL, NEO4J_PASSWORD/NEO4J_AUTH).
 
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.production -f docker-compose.prod.yml build api frontend
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --wait postgres
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm --no-deps api alembic upgrade head
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --no-build
 ```
 
 Use the publicly resolvable domain alone for `DOMAIN` (no scheme, path or port).
@@ -119,25 +124,21 @@ The private alias does not add a public API route. See the official
 [Caddy site-address rules](https://caddyserver.com/docs/caddyfile/concepts) and
 [Compose aliases](https://docs.docker.com/reference/compose-file/services/#aliases).
 
-`--build` builds the `api` and `frontend` images first; the three worker services
-reuse the freshly tagged `resolveai/api:latest`, so they need the build to
-happen before they start.
+The explicit build creates `resolveai/api:latest` for the API and all three
+workers. The migration command initializes the schema before those processes
+start. Resolve any build or migration failure before running the next command.
 
-For a new disposable installation, inspect and run the seed script. For an
-existing instance, establish a restorable backup before its migration step:
+For a new disposable installation, inspect the seed script and run it with the
+production Compose interpolation file. Set `SEED_ROWS` for the available capacity.
 
 ```bash
-./scripts/seed_all.sh
+COMPOSE_ENV_FILES=.env.production ./scripts/seed_all.sh
 ```
 
-That runs migrations → downloads + ingests the CFPB corpus → embeds it into
-Qdrant → seeds the knowledge graph. Runtime depends on corpus size and hardware;
-verify completion before retrying an interrupted stage. Once Postgres has
-rows, classification starts the moment you enqueue a batch from the **Workspace**
-page (the workers are already running).
-
-Visit `https://your.domain` — Caddy will have issued the certificate on first
-request.
+The script reapplies migrations, downloads and ingests the CFPB corpus, populates
+Qdrant and seeds the graph. Verify each stage and its persisted output before
+retrying an interrupted run. Visit the site's HTTPS URL once Caddy has obtained
+a trusted certificate.
 
 ## Verify session transport before release
 
@@ -160,12 +161,24 @@ not exercise public ACME or the actual application release image.
 
 ## Operations
 
-- **Logs:** `docker compose --env-file .env.production -f docker-compose.prod.yml logs -f caddy api classification-worker`
-- **Update to a new release:**
-  ```bash
-  git pull
-  docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
-  ```
+Inspect service logs using the production Compose file.
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail 100 caddy frontend api classification-worker resolution-worker index-worker
+```
+
+For an existing installation, rehearse the upgrade against an isolated restore
+of a verified backup. Record the current application and schema revisions,
+fetch the reviewed release and follow its migration and recovery procedure.
+The transition from Redis streams additionally requires the documented
+[durable-job cutover](jobs.md#running-and-migration-boundary) before enabling the
+new API and workers.
+
+After starting the reviewed version, verify HTTPS session transport and process
+a synthetic case with a staff account in the rehearsal. Check the case result
+and the classification, resolution and index jobs used by that case. Record the
+deployed revision, schema revision and results of the live checks.
+
 - **Back up PostgreSQL logically.** Do not tar a running PostgreSQL data directory;
   the removed live-volume recipe did not establish a consistent recoverable backup.
   Use `pg_dump` with a client matching the server major version, an identified
