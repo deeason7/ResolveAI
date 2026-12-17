@@ -6,6 +6,7 @@ running locally). Inside Docker every value comes from env_file in
 docker-compose.yml, so no .env file ships in the container image.
 """
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -59,6 +60,8 @@ class Settings(BaseSettings):
     # for the legacy cutover inventory; they never select a fallback worker.
     job_backend: Literal["postgres"] = "postgres"
     job_poll_seconds: float = Field(default=2.0, gt=0)
+    job_wake_file: Path | None = None
+    job_catchup_seconds: float = Field(default=3600, gt=0)
     job_lease_seconds: float = Field(default=120.0, ge=1)
     job_heartbeat_seconds: float = Field(default=30.0, gt=0)
     job_max_pending: int = Field(default=10000, ge=1)

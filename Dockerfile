@@ -1,9 +1,7 @@
 # Single-container image for a Hugging Face Space (Docker SDK).
 #
-# A free Space gives you exactly one container, so the API and PostgreSQL job
-# workers run side by side here under supervisord (see supervisord.conf): each
-# program restarts independently, so a crashed worker never takes the API down
-# with it. The multi-container topology for local / VM use lives in
+# The API and hosted PostgreSQL job worker run under supervisord and restart
+# independently. The multi-container topology for local / VM use lives in
 # docker-compose.yml and docker-compose.prod.yml — this file is only for the
 # free deployment, where Postgres/Redis/Qdrant/Neo4j are all managed elsewhere.
 FROM python:3.11-slim
@@ -52,8 +50,9 @@ COPY supervisord.conf /etc/supervisor/supervisord.conf
 
 # HF Spaces run the container as a non-root uid 1000. Own the app dir and the
 # model cache so sentence-transformers downloads and supervisor logs can write.
+ENV JOB_WAKE_FILE=/home/appuser/.local/state/resolveai/jobs.pending
 RUN useradd --create-home --uid 1000 appuser \
-    && mkdir -p "$HF_HOME" \
+    && mkdir -p "$HF_HOME" "$(dirname "$JOB_WAKE_FILE")" \
     && chown -R appuser:appuser /app /home/appuser
 USER appuser
 

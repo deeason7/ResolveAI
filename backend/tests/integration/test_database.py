@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.api.routes import readiness
 from app.models.audit_log import AuditLog
 from app.models.complaint import Complaint
 from app.models.complaint_label import ComplaintLabel
@@ -42,6 +43,19 @@ async def test_empty_database_migrates_to_head(pg_engine):
         "users",
     }
     assert revision == script.get_current_head()
+
+
+async def test_readiness_distinguishes_stale_and_current_postgres_schema(
+    postgres_database, monkeypatch
+):
+    monkeypatch.setattr(readiness, "engine", postgres_database.engine)
+    assert await readiness._database_checks() == ("ok", "mismatch")
+
+    await postgres_database.upgrade("f7c5b0e3d816")
+    assert await readiness._database_checks() == ("ok", "mismatch")
+
+    await postgres_database.upgrade()
+    assert await readiness._database_checks() == ("ok", "ok")
 
 
 async def test_raw_inserts_use_safe_defaults_without_overriding_explicit_roles(pg_engine):

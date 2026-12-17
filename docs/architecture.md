@@ -19,7 +19,8 @@ added subsequently; deployment and legacy-work reconciliation remain separate st
 
 Development Compose includes these services. Production Compose starts the workers
 as services and makes Ollama opt-in. The managed hosting configuration runs the API
-and three workers in one container under supervisord, with external datastores.
+and a coordinated worker for all three job kinds in one container under
+supervisord, with external datastores.
 Both production environment examples set `LLM_SKIP_LOCAL=true`: their default
 classification path is cloud inference, not the fine-tuned local model.
 

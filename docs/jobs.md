@@ -81,7 +81,8 @@ python -m app.workers.resolution_worker
 python -m app.workers.index_worker
 ```
 
-Run each as its own process. Production Compose and supervisord define all three.
+Production Compose runs each as its own process. The Space uses the coordinated
+[managed worker](#managed-space-worker).
 The bounded operator CLI uses the same transactional batch function:
 
 ```sh
@@ -118,6 +119,29 @@ payloads, versions and lease state. Restore into a matching empty schema with
 workers stopped, then let matching workers reclaim expired leases. Rebuild and
 check derived graph and vector indexes separately from work reconciliation.
 [Backup and recovery](backup_recovery.md)
+
+### Managed Space worker
+
+The Space image sets `JOB_WAKE_FILE` to a file in a private writable directory
+shared by its API and worker processes. A committed enqueue or operator retry
+signals the worker through that file. The worker consumes the signal before it
+queries PostgreSQL and drains bounded batches across classification, resolution
+and indexing. PostgreSQL owns all job state and leases. Repeated signals can
+coalesce because the worker claims durable work from the database.
+
+The worker also drains on startup, when it has a due retry or lease expiration,
+and at `JOB_CATCHUP_SECONDS` intervals (one hour by default). Catch-up recovers
+work when a wake is lost or an external producer writes to the database. Keep
+the API and hosted worker on the same writable filesystem when relying on fast
+local wakes. A failed drain retries within 30 seconds, while an empty queue
+continues to use the longer catch-up interval. A change to remote connectivity
+or worker topology calls for a new hosted test of enqueue latency and recovery.
+
+With the wake file configured, API requests and job phases release their
+PostgreSQL connections at the end of each session. Verify from the provider
+meter that idle compute suspends between drains, and check resource use and
+queue latency with representative traffic before release. The existing Compose
+workers continue polling at `JOB_POLL_SECONDS`.
 
 ### Inventory legacy work
 
