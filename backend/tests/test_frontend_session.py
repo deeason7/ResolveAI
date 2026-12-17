@@ -44,6 +44,106 @@ def transport(module, monkeypatch, handler, *, scheme="https"):
     return clients
 
 
+@pytest.mark.parametrize("failure", [502, 503, 504, httpx.ConnectTimeout, httpx.ReadTimeout])
+def test_read_recovers_once_from_a_cold_gateway(frontend, monkeypatch, failure):
+    module, state = frontend
+    requests = []
+    pauses = []
+    state[module._TOKEN_KEY] = "existing"
+    monkeypatch.setattr(module, "sleep", pauses.append)
+
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 1:
+            if isinstance(failure, int):
+                return httpx.Response(failure, text="<html>Starting up</html>")
+            raise failure("private detail", request=request)
+        return httpx.Response(200, json={"items": []})
+
+    transport(module, monkeypatch, handler)
+    assert module.list_complaints(limit=2) == {"items": []}
+    assert [request.method for request in requests] == ["GET", "GET"]
+    assert requests[0].url == requests[1].url
+    assert all(request.headers["authorization"] == "Bearer existing" for request in requests)
+    assert pauses == [1.0]
+
+
+def test_retry_uses_the_remaining_budget_and_stops_after_the_second_failure(frontend, monkeypatch):
+    module, _ = frontend
+    elapsed = 0.0
+    attempts = []
+
+    def wait(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def handler(request):
+        nonlocal elapsed
+        attempts.append(request.extensions["timeout"])
+        elapsed += 6.0
+        return httpx.Response(
+            503, headers={"Retry-After": "2"}, text="<html>Private proxy detail</html>"
+        )
+
+    monkeypatch.setattr(module, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(module, "sleep", wait)
+    transport(module, monkeypatch, handler)
+    with pytest.raises(module.ApiError) as error:
+        module.workspace_board()
+    assert error.value.status_code == 503
+    assert error.value.detail == "API temporarily unavailable. Please try again."
+    assert [timeout["read"] for timeout in attempts] == [30.0, 22.0]
+    assert attempts[1]["connect"] == 5.0
+
+
+@pytest.mark.parametrize("retry_after", ["24", "Wed, 16 Dec 2026 12:00:00 GMT", None])
+def test_read_returns_immediately_when_the_server_wait_exceeds_available_budget(
+    frontend, monkeypatch, retry_after
+):
+    module, _ = frontend
+    elapsed = 0.0
+    attempts = []
+    pauses = []
+
+    def handler(request):
+        nonlocal elapsed
+        attempts.append(request)
+        elapsed = 8.0 if retry_after else 30.0
+        headers = {"Retry-After": retry_after} if retry_after else {}
+        return httpx.Response(503, headers=headers)
+
+    monkeypatch.setattr(module, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(module, "sleep", pauses.append)
+    transport(module, monkeypatch, handler)
+    with pytest.raises(module.ApiError) as error:
+        module.workspace_board()
+    assert error.value.status_code == 503
+    assert len(attempts) == 1
+    assert pauses == []
+
+
+@pytest.mark.parametrize("failure", [404, 429, httpx.ConnectError])
+def test_read_propagates_other_failures_without_a_retry(frontend, monkeypatch, failure):
+    module, _ = frontend
+    attempts = []
+    pauses = []
+    monkeypatch.setattr(module, "sleep", pauses.append)
+
+    def handler(request):
+        attempts.append(request)
+        if isinstance(failure, int):
+            return httpx.Response(failure, json={"detail": "Service response"})
+        raise failure("private infrastructure detail", request=request)
+
+    transport(module, monkeypatch, handler)
+    with pytest.raises(module.ApiError) as error:
+        module.workspace_board()
+    assert error.value.status_code == (failure if isinstance(failure, int) else 0)
+    assert "private infrastructure" not in error.value.detail
+    assert len(attempts) == 1
+    assert pauses == []
+
+
 @pytest.mark.parametrize("operation", ["login", "register"])
 @pytest.mark.parametrize("exception", [httpx.ConnectError, httpx.ReadTimeout])
 def test_auth_transport_failures_are_bounded_api_errors(
@@ -73,6 +173,7 @@ def test_login_profile_failure_discards_partial_token_and_cookie(
     frontend, monkeypatch, profile_failure
 ):
     module, state = frontend
+    monkeypatch.setattr(module, "sleep", lambda _: None)
 
     def handler(request):
         if request.url.path.endswith("/login"):
@@ -149,8 +250,10 @@ def test_transient_refresh_failure_preserves_session(frontend, monkeypatch):
     module, state = frontend
     state[module._TOKEN_KEY] = "existing"
     state[module._USER_KEY] = {"role": "viewer"}
+    requests = []
 
     def handler(request):
+        requests.append(request.method)
         if request.url.path.endswith("/refresh"):
             return httpx.Response(
                 503, json={"detail": "Authentication service temporarily unavailable"}
@@ -161,6 +264,7 @@ def test_transient_refresh_failure_preserves_session(frontend, monkeypatch):
     with pytest.raises(module.ApiError) as error:
         module.triage_queue()
     assert error.value.status_code == 503
+    assert requests == ["GET", "POST"]
     assert state[module._TOKEN_KEY] == "existing"
     assert module.current_user() == {"role": "viewer"}
 
@@ -195,6 +299,7 @@ def test_uncertain_job_request_reuses_key_until_success(frontend, monkeypatch, f
     transport(module, monkeypatch, handler)
     with pytest.raises(module.ApiError):
         module._job_request("/complaints/", {"narrative": "Synthetic fee dispute"})
+    assert len(keys) == 1
     assert len(state["pending_job_requests"]) == 1
     assert module._job_request("/complaints/", {"narrative": "Synthetic fee dispute"}) == {
         "id": "same-case"

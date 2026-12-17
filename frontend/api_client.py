@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import uuid
+from time import monotonic, sleep
 from typing import Any
 from urllib.parse import quote
 
@@ -28,6 +29,7 @@ ENVIRONMENT = os.environ.get("ENVIRONMENT", "development")
 API_PREFIX = "/api/v1"
 TIMEOUT_S = httpx.Timeout(30.0, connect=5.0)
 AUTH_TIMEOUT_S = httpx.Timeout(10.0, connect=5.0)
+_GATEWAY_UNAVAILABLE = {502, 503, 504}
 
 _CLIENT_KEY = "_http_client"
 _TOKEN_KEY = "access_token"
@@ -114,6 +116,8 @@ def _detail(resp: httpx.Response) -> str:
     try:
         payload = resp.json()
     except ValueError:
+        if resp.status_code in _GATEWAY_UNAVAILABLE:
+            return "API temporarily unavailable. Please try again."
         return resp.text or f"HTTP {resp.status_code}"
     detail = payload.get("detail", resp.text) if isinstance(payload, dict) else resp.text
     if isinstance(detail, list):
@@ -121,10 +125,47 @@ def _detail(resp: httpx.Response) -> str:
     return str(detail)
 
 
+def _send_read(client: httpx.Client, path: str, **kwargs: Any) -> httpx.Response:
+    """Retry a cold gateway once when the read window has time left."""
+    timeout = httpx.Timeout(kwargs.get("timeout", TIMEOUT_S))
+    deadline = monotonic() + (timeout.read or 0)
+    first_error = None
+    try:
+        response = client.request("GET", path, **kwargs)
+    except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
+        first_error = exc
+        response = None
+    if response is not None and response.status_code not in _GATEWAY_UNAVAILABLE:
+        return response
+
+    delay = 1.0
+    retry_after = response.headers.get("Retry-After") if response is not None else None
+    if retry_after is not None:
+        # Honor delay-seconds within the read window. Longer waits and
+        # HTTP dates leave the attempt for a later user action.
+        hint = retry_after.strip()
+        delay = max(1.0, float(hint)) if hint.isascii() and hint.isdecimal() else float("inf")
+    if deadline - monotonic() > delay + 1.0:
+        sleep(delay)
+        remaining = deadline - monotonic()
+        if remaining > 1.0:
+            connect = min(remaining, timeout.connect or remaining)
+            kwargs["timeout"] = httpx.Timeout(remaining, connect=connect)
+            return client.request("GET", path, **kwargs)
+
+    if first_error is not None:
+        raise first_error
+    assert response is not None
+    return response
+
+
 def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
     """Translate transport failures without echoing URLs or credentials into the UI."""
     try:
-        return _http().request(method, path, **kwargs)
+        client = _http()
+        if method == "GET":
+            return _send_read(client, path, **kwargs)
+        return client.request(method, path, **kwargs)
     except httpx.HTTPError as exc:
         raise ApiError(0, "API unavailable or timed out. Please try again.") from exc
 
