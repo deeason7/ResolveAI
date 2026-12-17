@@ -55,7 +55,12 @@ jobs:
       - name: Provide an env file (compose validates its presence)
         run: cp .env.example .env
       - name: Build images
-        run: docker compose build api frontend
+        run: docker compose --project-name resolveai build api frontend
+      - name: Test dashboard startup without network access
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/frontend/tests:/app/tests:ro" resolveai-frontend \
+            python -m unittest discover -s tests -v
 
   space-image-build:
     runs-on: ubuntu-latest

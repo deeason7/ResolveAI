@@ -94,6 +94,21 @@ docker stop resolveai-test-postgres
 CI runs integration tests as a separate job in the reusable workflow.
 Local success does not establish hosted CI success or branch-protection settings.
 
+## Dashboard startup
+
+From the repository root, run the same Streamlit entry tests as CI using
+the locked dashboard dependencies. The tests mount separately from the image.
+
+```sh
+docker build -t resolveai-entry-test frontend
+docker run --rm --network none -v "$PWD/frontend/tests:/app/tests:ro" resolveai-entry-test python -m unittest discover -s tests -v
+```
+
+The suite uses Streamlit AppTest with simulated HTTP responses and a virtual
+clock. It checks a delayed wake, persistent outage, explicit retry, unsupported
+API version, malformed access settings and ambiguous login timeout. It does
+not measure provider startup time or browser rendering.
+
 ## Deployment verification
 
 The reusable [CI workflow](../.github/workflows/ci.yml) covers lint, unit and

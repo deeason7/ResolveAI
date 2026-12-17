@@ -7,11 +7,12 @@ old stream work or reconcile stranded cases.
 This is the existing alternative to the single-VM runbook
 ([deployment.md](deployment.md)). It splits the stack across managed services and
 uses a smaller corpus. Provider plans, card requirements, storage limits, idle
-policies and pricing have not been reverified; no zero-cost or availability
-promise is made. Confirm current account limits before deploying.
+policies and pricing vary. Confirm account limits and expected traffic
+before deploying.
 
-The hosting configuration uses the `deploy` branch. Local changes do not update
-hosted behavior until a reviewed deployment completes. Use only public/synthetic
+The release workflow publishes the `deploy` tree to the Space. Check the
+Streamlit source branch separately. A push to that branch may update the
+dashboard before the API release. Use only public/synthetic
 data while the workflow and recovery limits in [architecture.md](architecture.md)
 remain unresolved. Production examples skip local inference and send model
 requests to the configured cloud provider.
@@ -207,6 +208,23 @@ and observed results for the rehearsal. Repeat the approved checks after release
    [account provisioning](access.md) for viewer and staff access.
 
 ### Cold starts and stalled jobs
+
+[Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app)
+documents hibernation after 12 hours without traffic. If the hosting page
+offers a wake button, use it first. Dashboard code runs only after that step.
+[Hugging Face CPU Basic](https://huggingface.co/docs/hub/spaces-gpus#set-a-custom-sleep-time)
+documents a 48-hour inactivity threshold and automatic restart on a visit.
+Measure each startup separately. Neither threshold guarantees uptime.
+
+The login page checks `GET /api/v1/auth/capabilities` before submitting
+credentials. A transient gateway error or timeout can trigger up to five
+retries with increasing delays within a 30-second read budget. This budget
+limits retries and does not guarantee total page load time. **Retry connection**
+rechecks settings without replaying a login. A missing endpoint requires
+checking the API version before rolling out this dashboard. Verify the
+endpoint returns HTTP 200 with a boolean `public_registration_enabled` on
+the target API before updating the Streamlit source branch. Test a cold
+viewer launch and confirm one login submission. See [startup tests](testing.md#dashboard-startup).
 
 A Streamlit page and its backend can start at different times. When the page
 reports an unavailable API or a timeout, record the time and inspect the

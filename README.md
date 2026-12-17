@@ -6,7 +6,8 @@ FastAPI backend, PostgreSQL and a Streamlit interface with optional model infere
 
 [Hosted demo](https://resolveaideeason.streamlit.app/) ·
 [Architecture](docs/architecture.md) · [Product scope](docs/product_scope.md) ·
-[Demo walkthrough](docs/demo_script.md)
+[Demo walkthrough](docs/demo_script.md) ·
+[Starting a sleeping demo](docs/deployment-free.md#cold-starts-and-stalled-jobs)
 
 The demo is for public historical records and synthetic submissions. Hosting
 availability, loaded record counts and account roles must be verified against the

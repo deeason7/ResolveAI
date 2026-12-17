@@ -24,19 +24,29 @@ def render_login_page() -> None:
             "Explore public complaint examples, triage, and response drafts. "
             "The shared demo has server-enforced viewer access."
         )
-        if st.button("🚀 Launch the demo", type="primary", use_container_width=True):
-            try:
-                api_client.start_demo()
-            except api_client.ApiError as exc:
-                st.error(f"Demo unavailable: {exc.detail}")
-            else:
-                st.rerun()
+        launch = st.button("🚀 Launch the demo", type="primary", use_container_width=True)
 
+    # A button click starts a new script run, even during an earlier cold read.
+    # Wait for the public settings on this run before sending any credentials.
     try:
-        registration_enabled = api_client.auth_capabilities()["public_registration_enabled"]
-    except api_client.ApiError:
-        registration_enabled = False
-        st.info("Access settings are unavailable. Sign in or contact an administrator.")
+        with st.spinner("Connecting to ResolveAI… The service may be waking up."):
+            registration_enabled = api_client.auth_capabilities()["public_registration_enabled"]
+    except api_client.ApiError as exc:
+        if exc.status_code == 404:
+            st.error("This API is missing access settings. Check the dashboard and API versions.")
+        else:
+            st.warning("Could not load access settings. Wait a moment and try again.")
+        st.button("Retry connection")
+        return
+
+    if launch:
+        try:
+            with st.spinner("Opening the demo…"):
+                api_client.start_demo()
+        except api_client.ApiError as exc:
+            st.error(f"Demo unavailable: {exc.detail}")
+        else:
+            st.rerun()
 
     if registration_enabled:
         signin_tab, register_tab = st.tabs(["Sign in", "Create viewer account"])

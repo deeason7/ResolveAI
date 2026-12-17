@@ -126,37 +126,38 @@ def _detail(resp: httpx.Response) -> str:
 
 
 def _send_read(client: httpx.Client, path: str, **kwargs: Any) -> httpx.Response:
-    """Retry a cold gateway once when the read window has time left."""
+    """Give only the signed-out startup check a longer gateway retry sequence."""
     timeout = httpx.Timeout(kwargs.get("timeout", TIMEOUT_S))
     deadline = monotonic() + (timeout.read or 0)
-    first_error = None
-    try:
-        response = client.request("GET", path, **kwargs)
-    except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
-        first_error = exc
-        response = None
-    if response is not None and response.status_code not in _GATEWAY_UNAVAILABLE:
+    delays = iter((1, 2, 4, 8, 8) if path == "/auth/capabilities" else (1,))
+    while True:
+        error = None
+        try:
+            response = client.request("GET", path, **kwargs)
+        except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
+            error = exc
+            response = None
+        if response is not None and response.status_code not in _GATEWAY_UNAVAILABLE:
+            return response
+
+        delay = next(delays, None)
+        hint = response.headers.get("Retry-After") if response is not None else None
+        if delay is not None and hint is not None:
+            hint = hint.strip()
+            # Unsupported dates or delays outside this window require a later action.
+            delay = max(delay, float(hint)) if hint.isascii() and hint.isdecimal() else None
+        if delay is not None and deadline - monotonic() > delay + 1:
+            sleep(delay)
+            remaining = deadline - monotonic()
+            if remaining > 1:
+                connect = min(remaining, timeout.connect or remaining)
+                kwargs["timeout"] = httpx.Timeout(remaining, connect=connect)
+                continue
+
+        if error is not None:
+            raise error
+        assert response is not None
         return response
-
-    delay = 1.0
-    retry_after = response.headers.get("Retry-After") if response is not None else None
-    if retry_after is not None:
-        # Honor delay-seconds within the read window. Longer waits and
-        # HTTP dates leave the attempt for a later user action.
-        hint = retry_after.strip()
-        delay = max(1.0, float(hint)) if hint.isascii() and hint.isdecimal() else float("inf")
-    if deadline - monotonic() > delay + 1.0:
-        sleep(delay)
-        remaining = deadline - monotonic()
-        if remaining > 1.0:
-            connect = min(remaining, timeout.connect or remaining)
-            kwargs["timeout"] = httpx.Timeout(remaining, connect=connect)
-            return client.request("GET", path, **kwargs)
-
-    if first_error is not None:
-        raise first_error
-    assert response is not None
-    return response
 
 
 def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
@@ -289,7 +290,18 @@ def start_demo() -> None:
 
 
 def auth_capabilities() -> dict:
-    return _request("GET", "/auth/capabilities").json()
+    response = _request("GET", "/auth/capabilities")
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if (
+        response.status_code != 200
+        or not isinstance(data, dict)
+        or not isinstance(data.get("public_registration_enabled"), bool)
+    ):
+        raise ApiError(502, "The API returned invalid access settings.")
+    return data
 
 
 def login(email: str, password: str) -> None:
