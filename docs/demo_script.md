@@ -21,9 +21,8 @@ docker compose exec -d api python -m app.workers.resolution_worker
 
 ## Act 1 — the guided tour (3 minutes)
 
-Open the site logged out. **Point at the demo card** — "recruiters don't
-register, so the login page leads with a read-only guided tour." Click
-**Launch the demo** and let the tour boxes do the talking:
+Open the site logged out. Select **Launch the demo** to start the read-only
+guided tour. Use the tour prompts to move through these pages:
 
 1. **Dashboard** — 200K real CFPB complaints; cards anchor to the data's own
    clock; the donut shows *unclassified* honestly.
