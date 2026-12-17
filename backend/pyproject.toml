@@ -48,6 +48,7 @@ dependencies = [
 
     # Embeddings
     "sentence-transformers>=3.0,<4.0",
+    "torch",
 
     # Neo4j
     "neo4j>=5.20,<6.0",
@@ -79,11 +80,21 @@ dev = [
 ]
 
 # Single-container (Hugging Face Space) deployment: supervisor runs the API and
-# both stream workers in one container. Not needed for the compose topology, so
+# the durable job workers in one container. Not needed for Compose, so
 # it's an opt-in extra rather than a core runtime dependency.
 space = [
     "supervisor>=4.2,<5.0",
 ]
+
+[tool.uv.sources]
+# Linux API containers use CPU embeddings. GPU Compose profiles give the
+# GPU to Ollama, which serves inference in a separate container.
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.setuptools.packages.find]
 # Flat layout with two top-level dirs (app/ + alembic/). Only `app` is an

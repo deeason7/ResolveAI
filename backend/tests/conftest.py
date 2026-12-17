@@ -40,6 +40,7 @@ os.environ.update(
     PUBLIC_REGISTRATION_ENABLED="true",
     DEMO_EMAIL="demo@resolveai-demo.com",
 )
+os.environ.pop("JOB_WAKE_FILE", None)
 
 import fakeredis
 import fakeredis.aioredis

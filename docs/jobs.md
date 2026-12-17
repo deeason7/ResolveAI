@@ -81,7 +81,8 @@ python -m app.workers.resolution_worker
 python -m app.workers.index_worker
 ```
 
-Run each as its own process. Production Compose and supervisord define all three.
+Production Compose runs each as its own process. The Space uses the coordinated
+[managed worker](#managed-space-worker).
 The bounded operator CLI uses the same transactional batch function:
 
 ```sh
@@ -95,17 +96,127 @@ It uses the operator's configured database; processing can invoke the configured
 providers. `scripts/run_live_batch.sh` delegates to this CLI. These commands are
 operational actions, not startup checks or offline tests.
 
-**Existing deployments require a separate reviewed cutover.** The migration adds
-an empty jobs table; it neither consumes old streams nor guesses work for legacy
-cases. Before enabling the new producers/workers, prepare a verified backup,
-pause old producers/consumers, inventory unread/pending stream entries and eligible
-cases, preserve source IDs, deduplicate intents, and account for every exclusion.
-Approved/reviewable cases must not be reopened to drain old work. Keep the old
-stream snapshot read-only until reconciliation and a synthetic flow are verified.
-That cutover tooling and live inventory are the next implementation step.
+**Existing deployments require a reviewed cutover.** The schema migration creates
+an empty jobs table. Rehearse the sequence on a disposable copy before scheduling
+a change to the deployment.
 
-Do not run old Redis workers alongside PostgreSQL workers. Once durable jobs exist,
-downgrade refuses to delete them. Use a compatible release or forward fix; never
-blindly replay old streams. Complete backups include jobs, payloads, versions and
-attempt/lease state. Restore into a matching empty schema with old workers stopped;
-expired restored leases can be reclaimed by the matching worker release.
+1. Pause every legacy producer, consumer and case writer. Keep PostgreSQL workers
+   paused through reconciliation. Capture the legacy streams and their consumer
+   group state, and prepare a database backup for the current schema with a
+   verified restore. [Backup and recovery](backup_recovery.md)
+2. Apply the durable jobs migration. Inventory unread and pending work from both
+   streams and scan database cases. Save the pages, review each plan and apply the
+   approved plans. Record a disposition for every source row, including work that
+   needs an operator decision.
+3. Start the PostgreSQL workers and producers. Verify a synthetic case and inspect
+   workspace job counts and oldest pending age. Check processing after a worker
+   restart. Retain the legacy snapshot and reconciliation reports until the
+   cutover is verified. Redis still serves authentication and request limits.
+
+Run only one queue implementation against the cases. After durable jobs exist,
+recover with a compatible release or a forward fix. Complete backups include jobs,
+payloads, versions and lease state. Restore into a matching empty schema with
+workers stopped, then let matching workers reclaim expired leases. Rebuild and
+check derived graph and vector indexes separately from work reconciliation.
+[Backup and recovery](backup_recovery.md)
+
+### Managed Space worker
+
+The Space image sets `JOB_WAKE_FILE` to a file in a private writable directory
+shared by its API and worker processes. A committed enqueue or operator retry
+signals the worker through that file. The worker consumes the signal before it
+queries PostgreSQL and drains bounded batches across classification, resolution
+and indexing. PostgreSQL owns all job state and leases. Repeated signals can
+coalesce because the worker claims durable work from the database.
+
+The worker also drains on startup, when it has a due retry or lease expiration,
+and at `JOB_CATCHUP_SECONDS` intervals (one hour by default). Catch-up recovers
+work when a wake is lost or an external producer writes to the database. Keep
+the API and hosted worker on the same writable filesystem when relying on fast
+local wakes. A failed drain retries within 30 seconds, while an empty queue
+continues to use the longer catch-up interval. A change to remote connectivity
+or worker topology calls for a new hosted test of enqueue latency and recovery.
+
+With the wake file configured, API requests and job phases release their
+PostgreSQL connections at the end of each session. Verify from the provider
+meter that idle compute suspends between drains, and check resource use and
+queue latency with representative traffic before release. The existing Compose
+workers continue polling at `JOB_POLL_SECONDS`.
+
+### Inventory legacy work
+
+The inventory CLI is read-only. Run it from `backend/` with the application
+settings pointing to the intended Redis or PostgreSQL target. The case inventory
+expects the durable jobs schema. Pause legacy producers, consumers and case
+writes before collecting pages for a cutover review. Keep reports private
+because they contain internal case and stream identifiers.
+
+```sh
+umask 077
+python -m app.services.legacy_queue_inventory stream classification unread > classification-unread-001.json
+python -m app.services.legacy_queue_inventory stream classification pending > classification-pending-001.json
+python -m app.services.legacy_queue_inventory stream resolution unread > resolution-unread-001.json
+python -m app.services.legacy_queue_inventory stream resolution pending > resolution-pending-001.json
+python -m app.services.legacy_queue_inventory cases > cases-001.json
+```
+
+Start each scan without `--after`. Each JSON page contains `entries` or `cases`
+and a `next_after` cursor. Pass the returned cursor to the same command with
+`--after` until `next_after` is `null`. Stream cursors are Redis entry IDs,
+such as `1234-0`. Case cursors are complaint UUIDs. The default page size is
+100 records and the maximum is 500.
+
+The stream commands use `classification:queue` with consumer group
+`classifiers`, and `resolution:queue` with consumer group `resolvers`.
+`CLASSIFICATION_QUEUE` and `RESOLUTION_QUEUE` override the stream names.
+If the group is absent, the report marks it as missing and the unread scan
+returns retained stream entries. Pending pages preserve IDs for trimmed
+entries when Redis still exposes them. The report marks missing, invalid or
+unversioned payloads and includes complaint IDs and versions where available.
+Reviewer feedback is represented by a presence flag.
+
+The case scan returns metadata for `pending`, `escalated` and `agent_triggered`
+cases. It includes any expected durable job matching the current case and
+input revisions, regardless of the job's state. Inventory pages contain
+observations for reconciliation. Keep the separate stream snapshot for recovery.
+
+### Plan and apply reconciliation
+
+Build one read-only plan per inventory page with the database settings pointing
+to the migrated target. The plan contains the source page, a database target
+fingerprint, an individual disposition for each entry and totals by disposition.
+
+```sh
+python -m app.services.legacy_queue_cutover plan classification-unread-001.json > classification-unread-001.plan.json
+```
+
+Confirm the target independently. Review each entry and the totals. `enqueue_versioned`
+proposes work for the recorded case and input revision. `recover_current_state`
+proposes work from eligible database state, including legacy stream entries
+without recorded versions when both current versions are `1`. Review those
+cases explicitly because the legacy messages carry no revision evidence. An
+imported pending case without queue evidence, unusable classification, ambiguous
+feedback, or protected review state requires an operator disposition. Existing
+jobs keep their state, including failures that may need an authorized retry.
+
+Record the SHA-256 of the exact plan file reviewed. This command prints it.
+
+```sh
+python -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' classification-unread-001.plan.json
+```
+
+Set `REVIEWED_SHA256` to the recorded digest, then apply the reviewed file and
+retain the result:
+
+```sh
+python -m app.services.legacy_queue_cutover apply classification-unread-001.plan.json --sha256 "$REVIEWED_SHA256" > classification-unread-001.result.json
+```
+
+Apply rechecks proposed entries against locked case rows, uses the existing
+queue capacity limit and commits the page in one transaction. A proposed case
+that changed requires a new plan. If a matching job already exists, apply reports
+its identity and state. Repeated work from another page converges on the same
+durable intent. Compare result counts with the reviewed plan and retain all
+inventory, plan and result files privately. Process outstanding pages before
+enabling traffic. The commands leave the legacy Redis stream and pending entries
+in place and never copy raw stream feedback into a durable job.

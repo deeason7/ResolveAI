@@ -46,8 +46,9 @@ show an unrun tone layer as passed; inspect actual recorded violations and conte
 
 **Exact saved-draft review.** Approval sends the displayed draft ID and case
 version. A short case lock and immutable review event bind the decision to that
-text; stale submissions return a reload conflict. Saved human edits remain
-unfinished. Response approval does not record delivery or a customer outcome.
+text. A stale submission requires reopening the saved text. Staff edits create
+new revisions and require explicit review without automated checks. Export uses
+the approved revision. Simulated delivery and case closure are separate actions.
 """,
     "Analytics": """
 **Mixed sources.** SQL produces complaint aggregates; the company table supplements

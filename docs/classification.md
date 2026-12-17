@@ -8,25 +8,28 @@ its previous lifecycle while a new classification attempt is unavailable.
 | pending | New case has no completed classification attempt |
 | succeeded | A provider returned a validated classification |
 | unavailable | Latest attempt could not obtain a classification |
-| manual | Reserved for human-supplied labels; manual editing is not implemented yet |
+| manual | A staff reviewer saved labels and an attributed reason |
 | legacy_unknown | Existing labels have no established provenance |
 
-New unavailable cases have no invented labels or priority. They enter needs_review
-and appear under Needs triage in the queue. Failed reclassification preserves prior
+New unavailable cases have no invented labels or priority. They appear under
+**Needs triage** while awaiting a retry and move to `needs_review` after retries
+are exhausted. Failed reclassification preserves prior
 labels, source and classification time, but marks them stale. Generation,
 regeneration, batch drafting and resolution-worker inputs reject stale/unavailable
 labels. Successful fallback records its actual provider; elapsed classification
 time includes failed attempts and pacing. Outages log classify_unavailable with
 unknown usage/cost rather than contributing to successful drift samples.
 
-Manual-source and resolved cases are skipped by classification workers. A second
-read under a row lock protects a case changed during classification inference.
-This does not provide full input-version fencing, durable retries, exactly-once
-external calls or protection for an already-running resolution attempt.
+Manual-source and resolved cases are skipped by classification workers. Both
+workers check the current case and input versions before committing a result.
+[Durable processing jobs](jobs.md)
 
-The interface makes triage work visible. It does not yet let staff save manual
-labels or complete a case without the drafting workflow. Controlled retry belongs
-with durable jobs; do not substitute direct database edits as the routine workflow.
+Analysts and administrators can open a case and use **Manual triage** to save
+sentiment, intent, urgency and a reason. Saving advances the case and input
+versions, attributes the change in the audit log and leaves any automatic draft
+request to the reviewer. An approved response or a current draft awaiting
+review blocks edits. Reload the case if another decision changed it while the
+form was open. Saved response composition and export are separate workflow steps.
 
 ## Deployment order
 
@@ -41,8 +44,8 @@ with durable jobs; do not substitute direct database edits as the routine workfl
    label, draft, approval or lifecycle is rewritten.
 4. Deploy matching API, frontend and workers. Confirm the queue/detail contracts,
    then run a synthetic provider-outage case and inspect persisted state and logs.
-5. Resume traffic only after accounting for the old queue. Full queue cutover and
-   reconciliation tooling remain unfinished; this document is not a cutover proof.
+5. Complete the [queue cutover and rehearsal](jobs.md#plan-and-apply-reconciliation)
+   before resuming traffic.
 
 Old readers can still select their original columns after these additive changes.
 Old writers do not maintain the new evidence contract, so compatibility of columns

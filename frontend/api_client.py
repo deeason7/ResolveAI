@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import uuid
+from time import monotonic, sleep
 from typing import Any
 from urllib.parse import quote
 
@@ -28,6 +29,7 @@ ENVIRONMENT = os.environ.get("ENVIRONMENT", "development")
 API_PREFIX = "/api/v1"
 TIMEOUT_S = httpx.Timeout(30.0, connect=5.0)
 AUTH_TIMEOUT_S = httpx.Timeout(10.0, connect=5.0)
+_GATEWAY_UNAVAILABLE = {502, 503, 504}
 
 _CLIENT_KEY = "_http_client"
 _TOKEN_KEY = "access_token"
@@ -114,6 +116,8 @@ def _detail(resp: httpx.Response) -> str:
     try:
         payload = resp.json()
     except ValueError:
+        if resp.status_code in _GATEWAY_UNAVAILABLE:
+            return "API temporarily unavailable. Please try again."
         return resp.text or f"HTTP {resp.status_code}"
     detail = payload.get("detail", resp.text) if isinstance(payload, dict) else resp.text
     if isinstance(detail, list):
@@ -121,10 +125,47 @@ def _detail(resp: httpx.Response) -> str:
     return str(detail)
 
 
+def _send_read(client: httpx.Client, path: str, **kwargs: Any) -> httpx.Response:
+    """Retry a cold gateway once when the read window has time left."""
+    timeout = httpx.Timeout(kwargs.get("timeout", TIMEOUT_S))
+    deadline = monotonic() + (timeout.read or 0)
+    first_error = None
+    try:
+        response = client.request("GET", path, **kwargs)
+    except (httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
+        first_error = exc
+        response = None
+    if response is not None and response.status_code not in _GATEWAY_UNAVAILABLE:
+        return response
+
+    delay = 1.0
+    retry_after = response.headers.get("Retry-After") if response is not None else None
+    if retry_after is not None:
+        # Honor delay-seconds within the read window. Longer waits and
+        # HTTP dates leave the attempt for a later user action.
+        hint = retry_after.strip()
+        delay = max(1.0, float(hint)) if hint.isascii() and hint.isdecimal() else float("inf")
+    if deadline - monotonic() > delay + 1.0:
+        sleep(delay)
+        remaining = deadline - monotonic()
+        if remaining > 1.0:
+            connect = min(remaining, timeout.connect or remaining)
+            kwargs["timeout"] = httpx.Timeout(remaining, connect=connect)
+            return client.request("GET", path, **kwargs)
+
+    if first_error is not None:
+        raise first_error
+    assert response is not None
+    return response
+
+
 def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
     """Translate transport failures without echoing URLs or credentials into the UI."""
     try:
-        return _http().request(method, path, **kwargs)
+        client = _http()
+        if method == "GET":
+            return _send_read(client, path, **kwargs)
+        return client.request(method, path, **kwargs)
     except httpx.HTTPError as exc:
         raise ApiError(0, "API unavailable or timed out. Please try again.") from exc
 
@@ -218,6 +259,10 @@ def clear_session() -> None:
         _DEMO_KEY,
         "tour_step",
         "review_draft_snapshot",
+        "manual_response_editor",
+        "prepared_response_export",
+        "intake_saved_case_id",
+        "manual_triage_snapshot",
         "pending_job_requests",
     ):
         st.session_state.pop(key, None)
@@ -329,6 +374,28 @@ def get_complaint(complaint_id: str) -> dict:
     return _request("GET", f"/complaints/{complaint_id}").json()
 
 
+def save_manual_classification(
+    complaint_id: str,
+    *,
+    expected_case_version: int,
+    sentiment: str,
+    intent: str,
+    urgency: int,
+    reason: str,
+) -> dict:
+    return _request(
+        "PATCH",
+        f"/complaints/{complaint_id}/classification",
+        json={
+            "expected_case_version": expected_case_version,
+            "sentiment": sentiment,
+            "intent": intent,
+            "urgency": urgency,
+            "reason": reason,
+        },
+    ).json()
+
+
 def submit_complaint(payload: dict) -> dict:
     return _job_request("/complaints/", payload)
 
@@ -420,13 +487,82 @@ def list_revisions(complaint_id: str) -> list[dict]:
     return _request("GET", f"/resolutions/{complaint_id}/revisions").json()
 
 
-def approve_resolution(
-    complaint_id: str, *, resolution_id: str, expected_case_version: int
+def save_manual_resolution(
+    complaint_id: str,
+    *,
+    expected_case_version: int,
+    base_resolution_id: str | None,
+    draft_text: str,
+    reason: str,
 ) -> dict:
     return _request(
         "POST",
+        f"/resolutions/{complaint_id}/manual",
+        json={
+            "expected_case_version": expected_case_version,
+            "base_resolution_id": base_resolution_id,
+            "draft_text": draft_text,
+            "reason": reason,
+        },
+    ).json()
+
+
+def approve_resolution(
+    complaint_id: str,
+    *,
+    resolution_id: str,
+    expected_case_version: int,
+    confirm_manual_review: bool = False,
+) -> dict:
+    payload = {"resolution_id": resolution_id, "expected_case_version": expected_case_version}
+    if confirm_manual_review:
+        payload["confirm_manual_review"] = True
+    return _request(
+        "POST",
         f"/resolutions/{complaint_id}/approve",
+        json=payload,
+    ).json()
+
+
+def export_resolution(
+    complaint_id: str, *, resolution_id: str, expected_case_version: int
+) -> bytes:
+    response = _request(
+        "POST",
+        f"/resolutions/{complaint_id}/export",
         json={"resolution_id": resolution_id, "expected_case_version": expected_case_version},
+    )
+    if response.headers.get("content-type", "").split(";", 1)[0].lower() != "text/plain":
+        raise ApiError(502, "The server returned an invalid response export.")
+    return response.content
+
+
+def simulate_delivery(
+    complaint_id: str, *, resolution_id: str, expected_case_version: int, reason: str
+) -> dict:
+    return _request(
+        "POST",
+        f"/resolutions/{complaint_id}/simulate-delivery",
+        json={
+            "resolution_id": resolution_id,
+            "expected_case_version": expected_case_version,
+            "reason": reason,
+        },
+    ).json()
+
+
+def close_case(
+    complaint_id: str, *, resolution_id: str, expected_case_version: int, reason: str, outcome: str
+) -> dict:
+    return _request(
+        "POST",
+        f"/resolutions/{complaint_id}/close-case",
+        json={
+            "resolution_id": resolution_id,
+            "expected_case_version": expected_case_version,
+            "reason": reason,
+            "outcome": outcome,
+        },
     ).json()
 
 

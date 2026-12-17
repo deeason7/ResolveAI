@@ -24,9 +24,11 @@ class ComplaintStatus(str, Enum):
     classified = "classified"
     escalated = "escalated"  # high priority: queued for the resolution agent
     agent_triggered = "agent_triggered"  # resolution agent is working on it
-    draft_ready = "draft_ready"  # guardrail-passed draft awaiting human review
+    draft_ready = "draft_ready"  # saved draft awaiting human review
     needs_review = "needs_review"  # agent failed or unavailable; human takes over
-    response_approved = "response_approved"  # approved text; delivery/outcome unrecorded
+    response_approved = (
+        "response_approved"  # approved text, with separate delivery and outcome fields
+    )
     resolved = "resolved"  # legacy approval; delivery and outcome unknown
 
 
@@ -40,11 +42,30 @@ class ClassificationState(str, Enum):
     legacy_unknown = "legacy_unknown"
 
 
+class CaseOutcome(str, Enum):
+    """Outcome explicitly selected at simulated case closure."""
+
+    remediated = "remediated"
+    no_remediation = "no_remediation"
+    unknown = "unknown"
+
+
 class Complaint(SQLModel, table=True):
     __tablename__ = "complaints"
     __table_args__ = (
         CheckConstraint("case_version >= 1", name="ck_complaint_case_version"),
         CheckConstraint("input_revision >= 1", name="ck_complaint_input_revision"),
+        CheckConstraint(
+            "response_delivered_at IS NULL OR status = 'response_approved'",
+            name="ck_complaint_delivery_requires_approval",
+        ),
+        CheckConstraint(
+            "(closed_at IS NULL AND outcome IS NULL) OR "
+            "(closed_at IS NOT NULL AND outcome IS NOT NULL AND "
+            "outcome IN ('remediated', 'no_remediation', 'unknown') AND "
+            "response_delivered_at IS NOT NULL AND closed_at >= response_delivered_at)",
+            name="ck_complaint_closure_requires_delivery_and_outcome",
+        ),
     )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
@@ -99,6 +120,11 @@ class Complaint(SQLModel, table=True):
     classification_error: str | None = Field(default=None, max_length=50)
     classification_latency_ms: int | None = None
     classification_was_fallback: bool | None = None
+
+    # The staff workflow records simulated delivery and a separately selected outcome.
+    response_delivered_at: datetime | None = None
+    closed_at: datetime | None = None
+    outcome: CaseOutcome | None = Field(default=None, sa_type=EnumString(CaseOutcome))
 
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)

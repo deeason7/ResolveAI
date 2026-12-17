@@ -39,6 +39,66 @@ def conflict(reason: str) -> HTTPException:
     )
 
 
+def draft_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+async def latest_resolution(session: AsyncSession, complaint_id: uuid.UUID) -> Resolution | None:
+    return (
+        await session.exec(
+            select(Resolution)
+            .where(Resolution.complaint_id == complaint_id)
+            .order_by(Resolution.version.desc())
+            .limit(1)
+        )
+    ).first()
+
+
+async def save_manual_revision(
+    session: AsyncSession,
+    complaint_id: uuid.UUID,
+    author_id: uuid.UUID,
+    *,
+    expected_case_version: int,
+    base_resolution_id: uuid.UUID | None,
+    draft_text: str,
+    reason: str,
+) -> tuple[Complaint, Resolution]:
+    complaint = await lock_case(session, complaint_id)
+    if complaint is None:
+        raise HTTPException(404, "Complaint not found")
+    if complaint.case_version != expected_case_version:
+        raise conflict("The case changed since the draft editor was opened")
+    if complaint.status in TERMINAL_STATUSES or complaint.legacy_approval_outcome_unknown:
+        raise conflict("A response has already been approved")
+    if (
+        await session.exec(
+            select(ReviewEvent.id)
+            .where(ReviewEvent.complaint_id == complaint_id, ReviewEvent.action == "approved")
+            .limit(1)
+        )
+    ).first() is not None:
+        raise conflict("A response has already been approved")
+    latest = await latest_resolution(session, complaint_id)
+    if (latest.id if latest is not None else None) != base_resolution_id:
+        raise conflict("The selected base draft is no longer current for this case")
+
+    resolution = Resolution(
+        complaint_id=complaint_id,
+        version=latest.version + 1 if latest is not None else 1,
+        input_revision=complaint.input_revision,
+        draft_text=draft_text,
+        author_id=author_id,
+        author_reason=reason,
+        guardrail_status=GuardrailStatus.pending,
+    )
+    complaint.status = ComplaintStatus.draft_ready
+    advance_case(complaint)
+    session.add(complaint)
+    session.add(resolution)
+    return complaint, resolution
+
+
 async def review_revision(
     session: AsyncSession,
     complaint_id: uuid.UUID,
@@ -48,13 +108,14 @@ async def review_revision(
     *,
     action: str,
     feedback: str | None = None,
+    confirm_manual_review: bool = False,
 ) -> tuple[Complaint, Resolution, ReviewEvent]:
     complaint = await lock_case(session, complaint_id)
     if complaint is None:
         raise HTTPException(404, "Complaint not found")
     if complaint.case_version != expected_case_version:
         raise conflict("The case changed since this draft was displayed")
-    if complaint.status in TERMINAL_STATUSES:
+    if complaint.status in TERMINAL_STATUSES or complaint.legacy_approval_outcome_unknown:
         raise conflict("A response has already been approved")
     resolution = await session.get(Resolution, resolution_id)
     if resolution is None or resolution.complaint_id != complaint_id:
@@ -75,10 +136,17 @@ async def review_revision(
         raise conflict("This draft has already been reviewed")
     if complaint.status not in {ComplaintStatus.draft_ready, ComplaintStatus.needs_review}:
         raise conflict("The case is not awaiting review")
-    if action == "approved" and resolution.guardrail_status != GuardrailStatus.passed:
-        raise conflict("The draft did not pass guardrails; reject it with feedback")
     if action not in {"approved", "rejected"}:
         raise ValueError("Unsupported review action")
+    if resolution.author_id is not None:
+        if action == "rejected":
+            raise conflict("Save a new manual revision to revise this draft")
+        if not confirm_manual_review:
+            raise conflict("Confirm that you reviewed the exact manual draft")
+        if resolution.guardrail_status != GuardrailStatus.pending:
+            raise conflict("The manual draft has an unexpected guardrail state")
+    elif action == "approved" and resolution.guardrail_status != GuardrailStatus.passed:
+        raise conflict("The draft did not pass guardrails; reject it with feedback")
     advance_case(complaint)
     complaint.status = (
         ComplaintStatus.response_approved
@@ -93,7 +161,7 @@ async def review_revision(
         expected_case_version=expected_case_version,
         case_version=complaint.case_version,
         input_revision=complaint.input_revision,
-        draft_sha256=hashlib.sha256(resolution.draft_text.encode("utf-8")).hexdigest(),
+        draft_sha256=draft_sha256(resolution.draft_text),
         feedback=feedback,
     )
     session.add(complaint)

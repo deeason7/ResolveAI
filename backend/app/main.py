@@ -9,8 +9,9 @@ with different config overrides.
 
 import logging
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -18,7 +19,17 @@ from redis import exceptions as redis_errors
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
-from app.api.routes import analytics, auth, complaints, graph, jobs, llmops, resolutions, workspace
+from app.api.routes import (
+    analytics,
+    auth,
+    complaints,
+    graph,
+    jobs,
+    llmops,
+    readiness,
+    resolutions,
+    workspace,
+)
 from app.config import settings
 from app.core.deps import get_default_redis
 from app.middleware.rate_limit import limiter
@@ -116,9 +127,15 @@ def create_app() -> FastAPI:
     app.include_router(resolutions.router, prefix="/api/v1")
     app.include_router(workspace.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
+    app.include_router(readiness.router, prefix="/api/v1")
+
+    process_id = uuid4().hex
 
     @app.get("/api/v1/health", tags=["infra"])
-    async def health() -> dict:
+    @limiter.exempt
+    async def health(response: Response) -> dict:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-ResolveAI-Process"] = process_id
         return {"status": "ok"}
 
     logger.info("ResolveAI API started (env=%s)", settings.environment)

@@ -15,16 +15,17 @@ is not proof that the customer's problem was resolved.
 
 ## What works, and what the prototype does not prove
 
-The API supports complaint intake, classification, similarity lookup, draft
-generation and reviewer approval/rejection. Rejection feedback feeds regeneration.
+The API supports complaint intake, classification, similarity lookup, automated
+drafting and staff-authored responses. Reviewers can request regeneration of an
+automated draft or save a new response revision themselves.
 The dashboard includes triage, case details, aggregates, a graph explorer, logged
 model usage and a workspace for staff-triggered batches.
 
-Approval binds the exact saved draft and displayed case version. New approvals
-use `response_approved`; delivery, remediation and customer satisfaction remain
-unrecorded. Legacy `resolved` rows retain an unknown-outcome marker. The displayed
-draft is read-only; saved human editing remains separate work. No reviewer-time
-savings, production reliability or legal-correctness result has been established.
+Staff can submit a synthetic complaint, triage it, draft a response, and review
+and export the approved revision during a provider outage. Separate actions record
+simulated delivery and close the case with an explicit outcome. Legacy `resolved`
+rows retain an unknown-outcome marker.
+[Saved response workflow](docs/review_concurrency.md#reviewer-behavior)
 
 ## Current pipeline
 
@@ -58,16 +59,18 @@ examples set `LLM_SKIP_LOCAL=true`, using cloud inference by default. Total
 provider failure now records classification as unavailable, with unknown urgency
 for new cases and visible manual-triage work. Prior labels survive failed
 reclassification but are marked stale; automatic drafting is blocked. Legacy
-provenance stays unknown. [Architecture and limits](docs/architecture.md) explain
-these boundaries and the remaining manual-editing and deployment work.
+provenance stays unknown. Staff can save labels and a reason from the complaint
+detail page.
+[Classification outcomes and manual triage](docs/classification.md)
 
 ## Dashboard
 
 | Page | Current capability |
 |---|---|
 | Dashboard | Volume, date windows, classification coverage, product/company aggregates |
+| Intake | Staff submission of synthetic complaints and direct access to the saved case |
 | Triage Queue | Server-side filtering, ordering and pagination |
-| Complaint Detail | Narrative, classification, similar public cases, draft trace, checks and review controls |
+| Complaint Detail | Manual triage, response revisions, exact approval, audited export and simulated case completion |
 | Analytics | Trends and company aggregates with graph-derived scores |
 | Graph Explorer | Company/product/issue/reference relationships |
 | LLMOps Observatory | Logged usage, estimated cost, latency and violations; incomplete attempt coverage |
@@ -110,8 +113,16 @@ whether local inference is enabled. Use synthetic data initially.
 git clone https://github.com/deeason7/ResolveAI.git
 cd ResolveAI
 cp .env.example .env
-# Set distinct random credentials and JWT secrets before starting.
-docker compose up -d
+```
+
+Set distinct random credentials and JWT secrets in `.env`. For a new local
+database, wait for PostgreSQL and apply the schema before starting the app and
+workers.
+
+```bash
+docker compose up -d --wait postgres &&
+  docker compose run --build --rm --no-deps api alembic upgrade head &&
+  docker compose up -d
 ```
 
 The dashboard is at <http://localhost:8511> and API documentation at
@@ -126,7 +137,7 @@ The data scripts are `scripts/download_cfpb_data.py` (public corpus download),
 (derived graph). Corpus import uses the admin-only bulk-import API. The downloader's
 sample limit is a configuration choice, not evidence that a deployment contains or
 has processed that many records. Confirm import/rebuild completion before retrying
-an interrupted run; the current ingestion path has known batch/restart limits.
+an interrupted run; the current ingestion path has known restart limits.
 
 Model work requires either a compatible Ollama model or a configured cloud key.
 Development Compose includes all three workers. Start or restart their services with:
@@ -139,9 +150,10 @@ docker compose up -d classification-worker resolution-worker index-worker
 
 ```bash
 cd backend
-python -m pytest tests/ -v
-python -m ruff check . ../frontend ../scripts
-python -m ruff format --check . ../frontend ../scripts
+uv sync --locked --extra dev --python 3.11
+uv run --no-sync pytest tests/ -v
+uv run --no-sync ruff check . ../frontend ../scripts
+uv run --no-sync ruff format --check . ../frontend ../scripts
 ```
 
 The dated baseline at commit `0e75774` passed 543 backend tests with 11 warnings on

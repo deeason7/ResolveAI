@@ -39,7 +39,10 @@ See [managed deployment checks](deployment-free.md#5-verify-end-to-end).
 
 ## Synthetic staff workflow
 
-Submit this through `POST /api/v1/complaints/` using a staff bearer token:
+For a provider-free rehearsal, set `LLM_SKIP_LOCAL=true` and leave the cloud
+inference keys empty in the disposable environment before starting the services.
+Submit the example in **Intake** or through `POST /api/v1/complaints/` using a
+staff bearer token.
 
 ```json
 {
@@ -55,19 +58,18 @@ Record the case ID, then:
 
 1. Watch the case enter the queue. Report observed completion and latency; do not
    promise a classification or a fixed response time in advance.
-2. Inspect the narrative and classification together. If no provider answered,
-   show the unavailable outcome and unknown urgency, or explicitly stale retained
-   labels. No provider output means no new classification.
-3. Request a draft. Inspect tool results, proposed text and check outcomes. A
-   citation-title match does not verify the law or support every sentence.
-4. Reject an unsupported promise with concrete feedback and inspect the new text.
-   The displayed saved draft is read-only; saved human edits are not yet available.
-5. Before approval, read the exact saved draft. Approval submits its ID and displayed
-   case version. A stale submission returns a conflict; reload and read the current
-   text before trying again.
-6. Explain that `response_approved` records approval of saved text. Legacy `resolved`
-   cases retain unknown outcome markers. Delivery, remediation and customer
-   satisfaction have not been measured.
+2. Read the narrative and inspect the classification outcome. Without a provider,
+   open **Manual triage** and record the classification and reason.
+3. Save a staff-authored response with a reason. An edit creates a new saved
+   revision. If you demonstrate a generated draft, inspect its evidence and checks
+   before revising or requesting regeneration of unsupported text.
+4. Read the exact saved revision before approving it. Staff-authored text requires
+   confirmation that it was reviewed without automated checks. If the draft or
+   case version changes during review, reload and read the current saved text.
+5. Export the approved response and compare the download with the saved text.
+   Record simulated delivery, then close the case with an explicit outcome and
+   reason. The simulation sends no message. Legacy `resolved` cases retain unknown
+   outcomes, and this exercise provides no evidence of actual customer remediation.
 
 ## Failure demonstration and cleanup
 

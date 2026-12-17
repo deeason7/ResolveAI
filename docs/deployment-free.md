@@ -22,9 +22,9 @@ requests to the configured cloud provider.
                 Streamlit Community Cloud
  internet ───▶  frontend (Streamlit)  ── server-side ──▶  Hugging Face Space
                                                           ├─ api (FastAPI)
-                                                          ├─ classification-worker
-                                                          ├─ resolution-worker
-                                                          └─ index-worker
+                                                          └─ job-worker
+                                                             (classification,
+                                                              resolution, index)
                                                               │  (one container,
                                                               │   supervisord)
                     ┌──────────────┬──────────────┬──────────┴─────┐
@@ -49,7 +49,7 @@ from the providers' published terms; the table describes component roles only.
 | [Upstash](https://upstash.com) | Session state and request limits |
 | [Qdrant Cloud](https://cloud.qdrant.io) | Narrative embeddings |
 | [Neo4j Aura](https://neo4j.com/cloud/aura-free/) | Derived graph |
-| [Hugging Face](https://huggingface.co) | API and three workers |
+| [Hugging Face](https://huggingface.co) | API and coordinated PostgreSQL job worker |
 | [Streamlit Community Cloud](https://streamlit.io/cloud) | Dashboard |
 | [Groq](https://console.groq.com) | Cloud classification and drafting |
 
@@ -63,9 +63,8 @@ Create each service, then collect its connection details into a local
 - **Neon** → copy the connection string. Swap the driver to `postgresql+asyncpg://`
   and **drop** the `?sslmode=require` query (asyncpg ignores it); TLS is applied by
   `DB_REQUIRE_SSL=true` instead.
-- **Upstash** → copy the `rediss://` URL as-is for TLS. Redis handles
-  authentication state and request limits. The workers poll PostgreSQL for
-  durable jobs, with the interval configured by `JOB_POLL_SECONDS`.
+- **Upstash** → use the `rediss://` URL for TLS. Redis serves authentication
+  and request limits. PostgreSQL owns the job queue.
 - **Qdrant Cloud** → copy the cluster URL into `QDRANT_URL` and the key into
   `QDRANT_API_KEY`.
 - **Neo4j Aura** → save the generated password and `neo4j+s://` URI. Set
@@ -77,9 +76,10 @@ Create each service, then collect its connection details into a local
 
 ## 2. Backend → Hugging Face Space
 
-The root `Dockerfile` builds a single image. `supervisord` runs the API and the
-classification, resolution and indexing workers as separate programs in that
-container.
+The root `Dockerfile` builds one image that runs the API and the hosted job
+worker under `supervisord`. The worker handles all three job kinds in the same
+process and restarts independently of the API. See the [job runner's timing and
+recovery behavior](jobs.md#managed-space-worker).
 
 1. Create a Space with the Docker SDK and hardware appropriate to the workload.
 2. Add the Space front matter to the top of `README.md` on the revision it will
@@ -145,17 +145,18 @@ PY
 .venv/bin/python ../graph_seed/seed_graph.py --limit 500
 ```
 
-Inspect stage output and persisted state before retrying. The download/extraction
-and import paths have known interruption and batch-size limits; do not infer a
-complete import from the existence of a nonempty output file.
+Inspect stage output and persisted state before retrying. The download,
+extraction, and import paths have known interruption limits. Verify the expected
+source and import counts before using a partially downloaded file.
 
 ---
 
 ## 4. Frontend → Streamlit Community Cloud
 
 1. **New app** from your GitHub repo, branch **`deploy`**, main file
-   `frontend/app.py`. `frontend/requirements.txt` and `.streamlit/config.toml`
-   are picked up automatically.
+   `frontend/app.py`. Select Python 3.11 in **Advanced settings**.
+   Streamlit reads `frontend/requirements.txt` and `.streamlit/config.toml`.
+   [Streamlit deployment setup](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 2. **Set the secret.** In *Advanced settings → Secrets*, paste (see
    `.streamlit/secrets.toml.example`):
    ```toml
@@ -172,22 +173,38 @@ complete import from the existence of a nonempty output file.
 
 ## 5. Verify end to end
 
-Run these checks in an isolated rehearsal, then repeat them after release.
-Record the backend source SHA, frontend source SHA, database migration revision
-and each observed result.
+### Rehearse in isolation
 
-1. Confirm the Space runtime and build logs show the expected revision.
-   `GET /api/v1/health` checks that the API process answers. Verify datastore
-   connectivity and job progress separately.
-2. In the browser, sign in with a provisioned viewer and open an uncached case.
+Build the root Space image from the reviewed commit. Give the rehearsal its own
+PostgreSQL, Redis, graph and vector fixtures and use synthetic cases. If a
+separate hosted Space is available, point a staging Streamlit app at that
+Space and select the same candidate revision. A local or CI rehearsal can
+verify the image and workflow. Verify managed network connectivity separately.
+
+Rehearse a backup and restore, worker restart, and dependency outage. For an
+existing database with legacy Redis stream work, rehearse reconciliation with
+synthetic or sanitized inputs and record the migration and recovery sequence.
+[Queue reconciliation](jobs.md#plan-and-apply-reconciliation) ·
+[Backup and recovery](backup_recovery.md)
+
+### Verify runtime, session and job progress
+
+Record the backend source SHA, frontend source SHA, database migration revision,
+and observed results for the rehearsal. Repeat the approved checks after release.
+
+1. Compare the Space build and runtime logs to the selected revision.
+   Use `GET /api/v1/health` for liveness. Configure a separate readiness
+   bearer secret and use `GET /api/v1/ready` to confirm the packaged source
+   SHA, PostgreSQL connectivity, Alembic heads and Redis. Keep routine
+   liveness checks independent of database probes.
+2. In the browser, sign in as a provisioned viewer and open an uncached case.
    Let the access token expire and reload an uncached case to exercise HTTPS
-   refresh. Log out and confirm the protected page asks for sign-in again.
-3. Sign in as staff in the rehearsal environment and queue a classification job
-   for a designated synthetic case. Watch its status, attempts and age in
-   **Workspace**. Check the final classification and draft with the expected
-   workflow, and inspect index job completion before checking the vector and
-   graph results for known records. Verify the worker logs if the job stalls.
-   Follow [account provisioning](access.md) to grant viewer and staff access.
+   refresh. Log out and confirm the protected page requires sign-in again.
+3. In the rehearsal, sign in as staff and exercise synthetic intake through
+   classification, draft review and closure with inference disabled. Check
+   status, attempts and age in **Workspace**. Verify index jobs separately
+   and use known fixtures to confirm vector and graph reads. Follow
+   [account provisioning](access.md) for viewer and staff access.
 
 ### Cold starts and stalled jobs
 
@@ -207,10 +224,10 @@ See [job ownership and retries](jobs.md#ownership-and-retries).
 
 ## Releasing
 
-Complete the rehearsal with the root `Dockerfile` and the reviewed commit
-before tagging. Set `RELEASE_SHA` to the reviewed commit on `origin/main` and
-`RELEASE_TAG` to a new version tag beginning with `v`. Pushing that tag triggers
-the [release workflow](../.github/workflows/deploy.yml).
+Complete the rehearsal before tagging. Set `RELEASE_SHA` to the reviewed
+commit on `origin/main` and `RELEASE_TAG` to a new version tag beginning
+with `v`. Pushing that tag triggers the
+[release workflow](../.github/workflows/deploy.yml).
 
 ```bash
 : "${RELEASE_SHA:?Set the reviewed commit SHA}" "${RELEASE_TAG:?Set a new v-prefixed release tag}"
@@ -220,11 +237,13 @@ git fetch origin main &&
   git push origin "refs/tags/$RELEASE_TAG"
 ```
 
-The workflow runs lint, tests and the Compose API and frontend builds. It checks
-that the selected commit is on `main`, merges it into `deploy`, and publishes
-`deploy` to the Space's `main` to trigger a rebuild. Keep the Space front matter
-on `deploy`. Check the finished Space build and repeat the live browser and job
-checks above to verify the release.
+The workflow runs lint, tests, PostgreSQL integration, Compose image builds,
+and a separate build of the root Space image. It checks that the selected
+commit is on `main`, then prepares `deploy` from the checked source. The
+prepared commit retains the Space front matter, records the source SHA in
+`backend/BUILD_REVISION`, and preserves deployment history. Publishing it
+to the Space triggers a rebuild. After the build, verify the protected
+readiness response and repeat the approved browser and job checks.
 
 It needs one secret, `HF_TOKEN` — a Hugging Face token with **write** access to
 the Space, under *Settings → Secrets and variables → Actions*. Without it the

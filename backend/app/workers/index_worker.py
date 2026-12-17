@@ -30,8 +30,8 @@ class IndexWorker(DurableWorker):
 
     def __init__(
         self,
-        vector_store: VectorStore,
-        graph_store: GraphStore,
+        vector_store: VectorStore | None = None,
+        graph_store: GraphStore | None = None,
         *,
         settings: Settings | None = None,
         session_factory: Any = AsyncSessionLocal,
@@ -65,10 +65,14 @@ class IndexWorker(DurableWorker):
         }
         succeeded = False
         try:
+            # The hosted worker also runs core job kinds. Initialize this
+            # backend only when an index job needs it.
+            vector_store = self.vector_store or await asyncio.to_thread(get_default_store)
+            graph_store = self.graph_store or get_default_graph_store()
             await asyncio.to_thread(
-                self.vector_store.upsert_complaint, str(complaint.id), vector, payload
+                vector_store.upsert_complaint, str(complaint.id), vector, payload
             )
-            await self.graph_store.upsert_complaint_entities(
+            await graph_store.upsert_complaint_entities(
                 complaint_id=str(complaint.id),
                 company=complaint.company,
                 product=complaint.product,

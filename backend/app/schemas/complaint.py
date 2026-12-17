@@ -14,7 +14,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.complaint import ClassificationState, Complaint, ComplaintStatus
+from app.models.complaint import CaseOutcome, ClassificationState, Complaint, ComplaintStatus
+from app.schemas.classification import Intent, Sentiment
 
 
 class ComplaintCreate(BaseModel):
@@ -27,6 +28,18 @@ class ComplaintCreate(BaseModel):
     sub_issue: str | None = Field(default=None, max_length=255)
     company: str | None = Field(default=None, max_length=255)
     state: str | None = Field(default=None, min_length=2, max_length=2)
+
+
+class ManualClassificationRequest(BaseModel):
+    """Staff labels for the case version displayed to the reviewer."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    expected_case_version: int = Field(strict=True, ge=1)
+    sentiment: Sentiment
+    intent: Intent
+    urgency: int = Field(strict=True, ge=1, le=5)
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class ClassificationMetadata(BaseModel):
@@ -43,7 +56,13 @@ class ClassificationMetadata(BaseModel):
     classification_was_fallback: bool | None
 
 
-class ComplaintPublic(ClassificationMetadata):
+class ComplaintMetadata(ClassificationMetadata):
+    response_delivered_at: datetime | None = None
+    closed_at: datetime | None = None
+    outcome: CaseOutcome | None = None
+
+
+class ComplaintPublic(ComplaintMetadata):
     """Full complaint as returned by GET /complaints/{id} and POST /complaints/."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -80,7 +99,7 @@ class ComplaintListResponse(BaseModel):
 QUEUE_PREVIEW_CHARS = 200
 
 
-class ComplaintQueueItem(ClassificationMetadata):
+class ComplaintQueueItem(ComplaintMetadata):
     """Lean triage-queue row.
 
     The queue is a table view — shipping each row's full narrative (up to
@@ -118,7 +137,7 @@ class ComplaintQueueItem(ClassificationMetadata):
             narrative_preview=complaint.narrative[:QUEUE_PREVIEW_CHARS],
             date_received=complaint.date_received,
             created_at=complaint.created_at,
-            **{name: getattr(complaint, name) for name in ClassificationMetadata.model_fields},
+            **{name: getattr(complaint, name) for name in ComplaintMetadata.model_fields},
         )
 
 
