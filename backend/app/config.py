@@ -107,7 +107,7 @@ class Settings(BaseSettings):
     # LLM client behavior
     llm_timeout_s: float = 30.0
     classification_max_retries: int = 2
-    # Cloud providers cap free-tier throughput (Groq: ~12K tokens/min). On a 429
+    # Cloud providers cap free-tier throughput. On a 429
     # the client honors the provider's Retry-After hint and re-tries the SAME
     # provider up to this many times before giving up to the fallback chain — so
     # a batch enqueue paces itself to the budget instead of fail-closing a chunk
@@ -116,7 +116,7 @@ class Settings(BaseSettings):
     # Wait used only when a 429 carries no usable Retry-After header.
     llm_rate_limit_backoff_s: float = 10.0
     # Proactive tokens-per-minute pacing for the cloud provider. Groq's free
-    # tier meters *tokens* per minute (~12K on the free tier); a burst of
+    # tier meters *tokens* per minute; a burst of
     # back-to-back completions trips it, and instructor swallows the 429 into a
     # retry exception before the reactive Retry-After backoff above can see it —
     # so the call fail-closes to the deterministic fallback. A token bucket

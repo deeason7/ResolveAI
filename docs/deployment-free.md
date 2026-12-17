@@ -22,9 +22,9 @@ requests to the configured cloud provider.
                 Streamlit Community Cloud
  internet ───▶  frontend (Streamlit)  ── server-side ──▶  Hugging Face Space
                                                           ├─ api (FastAPI)
-                                                          ├─ classification-worker
-                                                          ├─ resolution-worker
-                                                          └─ index-worker
+                                                          └─ job-worker
+                                                             (classification,
+                                                              resolution, index)
                                                               │  (one container,
                                                               │   supervisord)
                     ┌──────────────┬──────────────┬──────────┴─────┐
@@ -49,7 +49,7 @@ from the providers' published terms; the table describes component roles only.
 | [Upstash](https://upstash.com) | Session state and request limits |
 | [Qdrant Cloud](https://cloud.qdrant.io) | Narrative embeddings |
 | [Neo4j Aura](https://neo4j.com/cloud/aura-free/) | Derived graph |
-| [Hugging Face](https://huggingface.co) | API and three workers |
+| [Hugging Face](https://huggingface.co) | API and coordinated PostgreSQL job worker |
 | [Streamlit Community Cloud](https://streamlit.io/cloud) | Dashboard |
 | [Groq](https://console.groq.com) | Cloud classification and drafting |
 
@@ -64,7 +64,7 @@ Create each service, then collect its connection details into a local
   and **drop** the `?sslmode=require` query (asyncpg ignores it); TLS is applied by
   `DB_REQUIRE_SSL=true` instead.
 - **Upstash** → use the `rediss://` URL for TLS. Redis serves authentication
-  and request limits. The durable workers poll PostgreSQL at `JOB_POLL_SECONDS`.
+  and request limits. PostgreSQL owns the job queue.
 - **Qdrant Cloud** → copy the cluster URL into `QDRANT_URL` and the key into
   `QDRANT_API_KEY`.
 - **Neo4j Aura** → save the generated password at creation (shown once), then copy
@@ -76,22 +76,14 @@ Create each service, then collect its connection details into a local
 
 ## 2. Backend → Hugging Face Space
 
-The root `Dockerfile` builds one image that runs the API and three PostgreSQL job workers
-together under `supervisord` (this topology uses a single container; each program
-restarts independently). To deploy:
+The root `Dockerfile` builds one image that runs the API and the hosted job
+worker under `supervisord`. The worker handles all three job kinds in the same
+process and restarts independently of the API. See the [job runner's timing and
+recovery behavior](jobs.md#managed-space-worker).
 
-1. **Create a Space** with the Docker SDK and hardware appropriate to the workload.
-2. **Give it the code.** Add the Space as a git remote and push the `deploy`
-   branch to it. Replace `YOUR_HF_USER` and `YOUR_SPACE` with the target Space
-   coordinates. The Space builds from the repository root.
-   ```bash
-   git remote add space https://huggingface.co/spaces/YOUR_HF_USER/YOUR_SPACE
-   git push --force space deploy:main
-   ```
-   Only the first push is manual — after that, releases ship themselves
-   (see *Releasing* below).
-3. **Add the front-matter.** HF needs a YAML header at the top of `README.md` on
-   the branch it builds. Prepend this on `deploy`:
+1. Create a Space with the Docker SDK and hardware appropriate to the workload.
+2. Add the Space front matter to the top of `README.md` on the revision it will
+   build. The deployed GitHub branch `deploy` carries this header.
    ```yaml
    ---
    title: ResolveAI
@@ -104,13 +96,16 @@ restarts independently). To deploy:
    ---
    ```
    `app_port: 7860` matches the `PORT` the Dockerfile sets and uvicorn binds.
-4. **Set the secrets.** In the Space's *Settings → Variables and secrets*, add
-   every key from your filled `.env.free` (DATABASE_URL, DB_REQUIRE_SSL, REDIS_URL,
-   QDRANT_URL/QDRANT_API_KEY, NEO4J_URI/USER/PASSWORD, GROQ_API_KEY, the JWT
-   secrets, ENVIRONMENT=production, and the two WORKER_* knobs).
-
-> Confirm the current hosting plan's idle/pause behavior. Paused workers do not
-> process queued complaints; a successful frontend load does not prove worker progress.
+3. Configure variables and secrets in the Space using `.env.free.example`.
+   Use `ENVIRONMENT=production`, `JOB_BACKEND=postgres` and
+   `LLM_SKIP_LOCAL=true` for this topology. Include `DB_REQUIRE_SSL`,
+   `NEO4J_DATABASE`, distinct JWT secrets and the database and provider
+   credentials. Keep credentials out of Git.
+4. Prepare the target schema and seed data as described below before publishing
+   the backend revision. Rehearse with isolated datastores and synthetic cases.
+   Use a separate Space when the account has one available, or run the image
+   with disposable services. The GitHub release workflow publishes to the live
+   Space. Verify the deployed runtime and network separately from the rehearsal.
 
 ---
 
@@ -180,13 +175,19 @@ source and import counts before using a partially downloaded file.
 
 ### Rehearse on staging
 
-Use a separate staging Space and Streamlit app for the same candidate revision.
-Give staging its own PostgreSQL and Redis targets, derived stores and application
-secrets. Point Streamlit's `API_URL` at the staging Space. Set the candidate
-branch explicitly for the staging dashboard. The `v*` release workflow targets
-the existing hosted deployment.
+Rehearse the locked candidate image with isolated synthetic PostgreSQL, Redis,
+graph and vector fixtures. A disposable CI environment can run this rehearsal.
+When a separate hosted target is available, point a staging Streamlit app at
+its API and set the dashboard's candidate branch explicitly. Give it its own
+backing stores and secrets. The `v*` release workflow targets the existing hosted
+deployment. Verify actual hosting connectivity in addition to the fixture rehearsal.
 
 Before promotion, record the candidate SHA and the installed migration revision.
+Configure a dedicated `READINESS_TOKEN` for an explicit `GET /api/v1/ready` check.
+The response includes the packaged source SHA, PostgreSQL connectivity, Alembic
+revision alignment and native Redis connectivity. Set the expected SHA in the
+monitor after selecting the release. Keep frequent container health checks on
+`/api/v1/health` so they leave the database idle.
 Rehearse a backup and restore, then exercise intake through closure in a browser
 with synthetic data and inference disabled. Verify viewer permissions, job
 progress after a worker restart, and API behavior during a dependency outage.
@@ -202,8 +203,8 @@ and a staff account for the synthetic write checks. Registration does not grant
 staff access. Then:
 
 - The **Board** / **Triage** pages load complaints → Neon is connected.
-- **Workspace → enqueue a small classification batch** → PostgreSQL jobs + the Space's
-  classification worker are wired; watch a complaint move to *classified* /
+- **Workspace → enqueue a small classification batch** → PostgreSQL jobs and the Space
+  worker are wired. Watch a complaint move to *classified* /
   *escalated*.
 - A complaint's **Similar** list returns matches → Qdrant Cloud is populated.
 - A **company profile** / graph view renders → Aura + APOC are working.
@@ -219,10 +220,15 @@ cold start may require another attempt. Do not disable certificate verification.
 
 ## Releasing
 
-`deploy` is `main` plus the front-matter above — nothing else. Pushing a version
-tag hands the rest to CI (`.github/workflows/deploy.yml`). After the release
-review, set `RELEASE_TAG` to the selected unused `v*` tag and `RELEASE_SHA` to
-the tested commit on `main`. Publish that tag explicitly.
+`deploy` carries the checked release with Space front matter in `README.md`
+and its source SHA in `backend/BUILD_REVISION`. The image packages that SHA
+for the readiness endpoint. Pushing a version tag hands the rest to CI
+(`.github/workflows/deploy.yml`). After the release review, set
+`RELEASE_TAG` to the selected unused `v*` tag and `RELEASE_SHA` to
+the tested commit on `main`. Publish that tag explicitly. The workflow requires a clean
+merge into `deploy` and verifies that the merged tree matches the selected release
+apart from `README.md` and the generated source marker. If the merge reports
+conflicts, reconcile them and rehearse the result before publishing a release.
 
 ```bash
 git tag -a "$RELEASE_TAG" -m "ResolveAI $RELEASE_TAG" "$RELEASE_SHA" &&
