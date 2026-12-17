@@ -113,8 +113,26 @@ not measure provider startup time or browser rendering.
 
 The reusable [CI workflow](../.github/workflows/ci.yml) covers lint, unit and
 PostgreSQL tests, Compose builds for `api` and `frontend`, and the root Space
-image build. The Space build verifies the packaged Git revision. A managed
-release also needs the runtime, browser and recovery rehearsal below.
+image build. The Space job checks the packaged revision and starts the real
+supervisor on an internal Docker network with disposable PostgreSQL and Redis.
+
+From the repository root with a clean checkout and current `origin/main`:
+
+```sh
+docker build --build-arg BUILD_REVISION="$(git rev-parse HEAD)" -t resolveai-space:ci .
+bash scripts/check_space_runtime.sh resolveai-space:ci origin/main
+```
+
+The main client registers a synthetic viewer. Both client modules exercise
+demo access, denied complaint submission, profile lookup, refresh and local
+sign-out. The candidate signs back in after each store has been stopped and
+restarted. During each outage liveness must stay up and readiness must report
+the affected dependency. Supervisor must replace a terminated worker.
+
+This check runs HTTP in development mode with Streamlit session state stubbed.
+It does not verify production HTTPS cookies, a real hosting network, browser
+rendering or recovery of an in-flight job. Use the actual incumbent client
+revision as the second argument when the dashboard differs from main.
 
 Use [managed end-to-end checks](deployment-free.md#5-verify-end-to-end) or
 [VM session checks](deployment.md#verify-session-transport-before-release)
