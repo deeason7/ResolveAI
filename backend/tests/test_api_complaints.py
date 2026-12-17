@@ -58,7 +58,7 @@ async def _register_and_token(client: AsyncClient, user: dict) -> str:
 
 
 async def _set_role(email: str, role: UserRole) -> None:
-    """Direct DB write to set a user's role — register only ever mints analysts."""
+    """Provision the explicit role needed by a test; registration creates viewers."""
     from app.database import engine
     from app.models.user import User
 
@@ -74,7 +74,9 @@ async def _set_role(email: str, role: UserRole) -> None:
 
 @pytest_asyncio.fixture()
 async def analyst_token(client: AsyncClient) -> str:
-    return await _register_and_token(client, VALID_USER)
+    token = await _register_and_token(client, VALID_USER)
+    await _set_role(VALID_USER["email"], UserRole.analyst)
+    return token
 
 
 @pytest_asyncio.fixture()
@@ -107,6 +109,9 @@ class TestSubmit:
         assert body["narrative"] == VALID_COMPLAINT["narrative"]
         assert body["state"] == "CA"
         assert body["status"] == "pending"
+        assert body["classification_outcome"] == "pending"
+        assert body["classification_stale"] is False
+        assert body["classification_error"] is None
 
     async def test_submit_requires_auth(self, client: AsyncClient):
         r = await client.post(COMPLAINTS_URL, json=VALID_COMPLAINT)
@@ -127,15 +132,16 @@ class TestSubmit:
     async def test_submit_enqueues_for_classification(
         self, client: AsyncClient, analyst_token: str
     ):
-        from app.config import settings
-        from tests.conftest import _make_fake_redis
+        from app.database import AsyncSessionLocal
+        from app.models.job import Job, JobKind
 
         r = await client.post(COMPLAINTS_URL, json=VALID_COMPLAINT, headers=_auth(analyst_token))
         assert r.status_code == 201
-        cid = r.json()["id"]
-        # Same FakeServer as the app's overridden client — read the stream back.
-        entries = await _make_fake_redis().xrange(settings.classification_queue)
-        assert any(fields["complaint_id"] == cid for _id, fields in entries)
+        async with AsyncSessionLocal() as session:
+            jobs = (await session.exec(select(Job))).all()
+        assert len(jobs) == 1
+        assert str(jobs[0].complaint_id) == r.json()["id"]
+        assert jobs[0].kind == JobKind.classification
 
 
 # ── get by id ─────────────────────────────────────────────────────────────────
@@ -417,6 +423,69 @@ QUEUE_URL = "/api/v1/complaints/queue"
 
 
 class TestTriageQueue:
+    async def test_unavailable_filter_exposes_null_labels_and_retained_provenance(
+        self, client: AsyncClient, analyst_token: str
+    ):
+        from app.models.complaint import ClassificationState, ComplaintStatus
+
+        await _seed_queue(
+            _queued(
+                company="No labels",
+                status=ComplaintStatus.needs_review,
+                classification_outcome=ClassificationState.unavailable,
+                sentiment=None,
+                urgency=None,
+                priority_score=None,
+                classification_error="providers_unavailable",
+            ),
+            _queued(
+                company="Retained",
+                classification_outcome=ClassificationState.unavailable,
+                classification_stale=True,
+                classification_source="groq",
+            ),
+            _queued(
+                company="Awaiting retry",
+                status=ComplaintStatus.pending,
+                classification_outcome=ClassificationState.unavailable,
+            ),
+            _queued(
+                company="Unattempted",
+                status=ComplaintStatus.pending,
+                classification_outcome=ClassificationState.pending,
+            ),
+            _queued(company="Success", classification_outcome=ClassificationState.succeeded),
+            _queued(
+                company="Closed",
+                status=ComplaintStatus.resolved,
+                classification_outcome=ClassificationState.unavailable,
+            ),
+        )
+        r = await client.get(
+            QUEUE_URL,
+            params={"classification_outcome": "unavailable"},
+            headers=_auth(analyst_token),
+        )
+        assert r.status_code == 200, r.text
+        rows = {row["company"]: row for row in r.json()["items"]}
+        assert set(rows) == {"No labels", "Retained", "Awaiting retry"}
+        assert rows["No labels"]["urgency"] is None
+        assert rows["No labels"]["classification_error"] == "providers_unavailable"
+        assert rows["Retained"]["classification_source"] == "groq"
+        assert rows["Retained"]["classification_stale"] is True
+
+        r = await client.get(QUEUE_URL, headers=_auth(analyst_token))
+        assert {row["company"] for row in r.json()["items"]} == {
+            "No labels",
+            "Retained",
+            "Awaiting retry",
+            "Success",
+        }
+        r = await client.get(
+            QUEUE_URL, params={"classification_outcome": "pending"}, headers=_auth(analyst_token)
+        )
+        assert [row["company"] for row in r.json()["items"]] == ["Unattempted"]
+
     async def test_orders_by_priority_desc_nulls_last(
         self, client: AsyncClient, analyst_token: str
     ):
@@ -673,7 +742,7 @@ class TestWriterGate:
         assert r.status_code == 200
 
     async def test_analyst_can_submit(self, client: AsyncClient, analyst_token: str):
-        # the default writer role is unaffected — the gate is selective, not blanket
+        # Explicitly provisioned staff retain write access.
         r = await client.post(COMPLAINTS_URL, json=VALID_COMPLAINT, headers=_auth(analyst_token))
         assert r.status_code == 201
 

@@ -1,12 +1,13 @@
 # API reference
 
 Summary of every endpoint. Interactive schemas live at
-`http://localhost:8010/docs` (OpenAPI) — this page is the map, that page is
+`http://localhost:8010/api/docs` (OpenAPI) — this page is the map, that page is
 the territory. All routes are prefixed `/api/v1`.
 
 **Auth model:** register/login return a short-lived bearer access token and
-set a rotating httpOnly refresh cookie. Everything below except
-register/login/refresh/health requires `Authorization: Bearer <token>`.
+set a rotating httpOnly refresh cookie. Account routes use
+`Authorization: Bearer <access-token>`. Registration, login, refresh and
+liveness are public. Readiness uses its own bearer token.
 Reads require an account because the corpus contains consumer narratives;
 bulk import additionally requires the `admin` role.
 
@@ -28,18 +29,94 @@ bulk import additionally requires the `admin` role.
 | GET | `/queue` | Priority-sorted triage page | Actionable statuses by default; filters incl. `urgency_min/max` (422 if min>max); 200-char previews |
 | GET | `/{id}` | Full complaint | 404 unknown id |
 | GET | `/{id}/similar` | Top-K nearest narratives | Vector search; self excluded; optional `product` filter; `limit` 1–10; **503 if the similarity subsystem is down** (page degrades, complaint still loads) |
-| POST | `/` | 201 + complaint | Queues classification (best-effort enqueue; `pending` status is the durable signal) |
+| PATCH | `/{id}/classification` | 200 + updated complaint | **Staff.** Send `expected_case_version`, `sentiment`, `intent`, `urgency` (1–5) and `reason` (1–500 characters). A stale case, approved response, or current draft awaiting review returns 409. |
+| POST | `/` | 201 + complaint | Commits complaint + classification job atomically; optional `Idempotency-Key` |
 | POST | `/bulk-import` | Import counts | **Admin.** Server-local CSV path, sandboxed to mounted data dirs; idempotent |
+
+Manual classification advances the case and input versions and records the actor
+and reason. It can run during a provider outage. The `classification_outcome`
+queue filter can show unavailable cases while they are still awaiting retry.
+[Classification outcomes](classification.md)
 
 ## Resolutions — `/resolutions`
 
 | Method | Path | Returns | Notes |
 |---|---|---|---|
-| POST | `/{complaint_id}/generate` | **202** queued | 409 if already running / already resolved / not classified yet |
+| POST | `/{complaint_id}/generate` | **202** job identity/status | Optional `Idempotency-Key`; 409 if already queued/running, response approved or no current classification |
 | GET | `/{complaint_id}` | Latest draft | Draft text, per-layer guardrail violations, reasoning steps, version |
 | GET | `/{complaint_id}/revisions` | All versions | |
-| POST | `/{complaint_id}/approve` | 200 outcome | Gated to drafts that passed guardrails; 409 if already resolved |
-| POST | `/{complaint_id}/reject` | **202** queued | Body: `feedback` (min 10 chars) — fed into the regeneration prompt |
+| POST | `/{complaint_id}/manual` | 201 saved revision | **Staff.** Send `expected_case_version`, `base_resolution_id`, `draft_text` and `reason` |
+| POST | `/{complaint_id}/approve` | 200 outcome | **Staff.** Send `resolution_id` and `expected_case_version`. A staff-authored revision requires `confirm_manual_review: true`. |
+| POST | `/{complaint_id}/reject` | **202** job identity/status | **Staff.** For automated drafts, send `resolution_id`, `expected_case_version` and `feedback` (10–2000 characters). |
+| POST | `/{complaint_id}/export` | 200 UTF-8 text attachment | **Staff.** Send the approved `resolution_id` and current `expected_case_version`. |
+| POST | `/{complaint_id}/simulate-delivery` | 200 updated complaint | **Staff.** Send the approved `resolution_id`, current `expected_case_version` and `reason` (1–500 characters). |
+| POST | `/{complaint_id}/close-case` | 200 updated complaint | **Staff.** Send the same identity and reason plus an `outcome` of `remediated`, `no_remediation` or `unknown`. |
+
+The latest-draft and revision responses include `case_version`, `input_revision`,
+`legacy_provenance`, `author_id`, `author_reason` and `review_action`. Send the exact displayed draft's `id`
+and `case_version` as `resolution_id` and `expected_case_version`. A stale case,
+older draft or cross-case ID returns an actionable 409. Repeating an exact
+rejection returns its original job; a different decision on reviewed text conflicts. Missing identity returns 422; there is no implicit latest-draft approval.
+Reload and read the saved response before submitting another decision.
+
+When saving a staff-authored draft, send `base_resolution_id: null` for the first
+revision or the latest saved draft ID for an edit. The body accepts up to 20,000
+characters of response text and a reason of up to 500 characters. The API stores
+the response text verbatim. Staff-authored drafts carry `guardrail_status: pending`
+because automated checks were skipped. Automated drafts still require passed
+guardrails. To revise a staff-authored draft, save a new revision.
+
+The export endpoint verifies the approval's draft ID and text hash, records the
+actor and revision in the audit log, and returns `text/plain; charset=utf-8`.
+Unapproved, stale and legacy drafts without an approval event return 409. Each
+successful export preparation records an event. Case status stays `response_approved`.
+
+Simulated delivery and closure each advance the case version and record the actor,
+reason, approved draft identity and action time. The simulation sends no message.
+Closure requires recorded simulated delivery. The complaint exposes
+`response_delivered_at`, `closed_at`, and `outcome`. The default triage queue
+includes approved, open cases so staff can complete them. Pass an explicit status
+filter to inspect prior approved cases, including closed cases.
+
+Approval changes the case to `response_approved`: the exact saved response was
+approved. Delivery simulation and closure are separate actions. Legacy `resolved`
+rows retain that status with `legacy_approval_outcome_unknown=true`. Every new decision records an immutable review
+event with the reviewer, draft ID, versions, decision and text hash.
+
+Generation and rejection commit the case transition, review evidence (for
+rejection), and job together. Capacity rejection returns 503 without accepting
+changes. Intake and generation accept an `Idempotency-Key` of 1–128 characters,
+scoped to the actor and route. Repeating the same content returns its original
+case/job; changing content under that key returns 409. Rejection additionally
+uses the exact reviewer/draft/case-version identity when no key is supplied.
+A replay returns the original job's current status without repeating the review.
+See [durable jobs](jobs.md) and [review concurrency](review_concurrency.md).
+
+## Workspace — `/workspace`
+
+| Method | Path | Returns | Notes |
+|---|---|---|---|
+| GET | `/board` | Case counts and job health | Authenticated; per-kind queued/running/failed counts and oldest pending age |
+| POST | `/enqueue/classification` | Enqueued count and kind | **Staff.** `limit` 1–500; skips existing intents |
+| POST | `/enqueue/resolution` | Enqueued count and kind | **Staff.** `limit` 1–500; current classified escalations only |
+
+Batches commit all selected transitions and jobs together. Capacity rejection
+returns 503 without partial acceptance. A new batch request can select another
+batch of eligible cases.
+
+## Jobs — `/jobs`
+
+All job inspection and retry endpoints require an analyst or admin role.
+Responses omit payloads, request keys and lease credentials.
+
+| Method | Path | Returns | Notes |
+|---|---|---|---|
+| GET | `/` | Paginated jobs | `status` defaults to `failed`; optional `kind`; `limit` 1–100 and `offset` |
+| GET | `/{job_id}` | Job state and safe failure category | Includes attempts, retry generation and progress timestamps; 404 unknown job |
+| POST | `/{job_id}/retry` | Current job | Body: displayed `expected_attempts`, `expected_retry_generation`; stale/ineligible retry returns 409 |
+
+Retry grants the same failed intent another bounded attempt budget. Repeating
+that exact retry request returns the accepted generation without multiplying work.
 
 ## Analytics — `/analytics`
 
@@ -71,7 +148,22 @@ bulk import additionally requires the `admin` role.
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/health` | Service health summary (used by the container healthcheck) |
+| GET | `/health` | Process liveness as `{"status":"ok"}` (used by the container healthcheck) |
+| GET | `/ready` | `200` ready or `503` with the running revision and the PostgreSQL, schema and Redis results |
+
+`/health` sends `Cache-Control: no-store` and an opaque `X-ResolveAI-Process`
+header. The identifier stays stable for the lifetime of the API process and
+helps correlate cold starts and restarts.
+
+Configure `READINESS_TOKEN` as a backend secret and pass it as
+`Authorization: Bearer <token>` on `/ready`. The route returns `404` when
+disabled and `401` for a missing or invalid token when enabled. The readiness
+response includes the packaged build revision and checks PostgreSQL connectivity,
+the recorded Alembic revisions against the packaged heads, and native Redis
+`PING`. Source checkouts can set `BUILD_REVISION` when no packaged marker is
+available. The body exposes only the revision and statuses. Verify the expected
+revision, worker progress and downstream application behavior during release
+smoke tests.
 
 ## Conventions worth knowing
 
@@ -79,12 +171,12 @@ bulk import additionally requires the `admin` role.
   K-nearest endpoints (`/similar`) return bare `items` — similarity search
   doesn't paginate.
 - **409 means "the API is being honest"**: generate/approve conflicts state
-  their reason (already running, already resolved, not classified) rather
+  their reason (case changed, response approved, no current classification) rather
   than failing generically.
 - **202 means async**: generate/reject queue work for the resolution
   worker — poll the resolution endpoints or watch the dashboard.
 - Validation errors are FastAPI-standard 422s with field-level detail.
-- **Rate limits**: 200/min globally, tightened to 20/min on `/auth/login` and
+- **Rate limits**: 200/min for account and business routes, tightened to 20/min on `/auth/login` and
   `/auth/register` (each attempt costs a bcrypt verify) and 10/min on the
   workspace enqueue routes. Over the line is a 429.
 - **Login is deliberately uninformative**: an unknown address and a wrong

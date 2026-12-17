@@ -27,6 +27,7 @@ import api_client
 import auth
 import engineering_notes
 import tour
+from intake import can_submit_complaint
 
 st.set_page_config(
     page_title="ResolveAI",
@@ -39,10 +40,11 @@ st.set_page_config(
 # (script_path, page_title, nav_label, icon):
 #   - page_title drives st.Page AND nav.title — it MUST match the
 #     engineering_notes._NOTES keys, so it stays the full name.
-#   - nav_label is the short label shown in the top bar, so six items fit on
-#     one row without wrapping.
+#   - nav_label is the short label shown in the top bar.
+_INTAKE_PATH = "pages/intake.py"
 _NAV = [
     ("pages/dashboard.py", "Dashboard", "Dashboard", "📊"),
+    (_INTAKE_PATH, "Complaint Intake", "Intake", "📝"),
     ("pages/triage_queue.py", "Triage Queue", "Triage", "📋"),
     ("pages/complaint_detail.py", "Complaint Detail", "Detail", "🔍"),
     ("pages/analytics.py", "Analytics", "Analytics", "📈"),
@@ -73,9 +75,12 @@ def _account_popover() -> None:
 
 def _top_nav() -> None:
     """Horizontal page-link bar in place of the sidebar navigation."""
+    role = (api_client.current_user() or {}).get("role")
+    show_intake = can_submit_complaint(role, demo=api_client.is_demo())
+    links = [page for page in _NAV if show_intake or page[0] != _INTAKE_PATH]
     with st.container(border=True):
-        cols = st.columns(len(_NAV) + 1, vertical_alignment="center")
-        for col, (path, _title, label, icon) in zip(cols, _NAV, strict=False):
+        cols = st.columns(len(links) + 1, vertical_alignment="center")
+        for col, (path, _title, label, icon) in zip(cols[:-1], links, strict=True):
             with col:
                 st.page_link(path, label=label, icon=icon, use_container_width=True)
         with cols[-1]:

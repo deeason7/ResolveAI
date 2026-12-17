@@ -2,9 +2,8 @@
 #
 # Tagging is the deliberate act here: merging to main stays cheap and
 # reversible, pushing a v* tag is the commitment. The Space builds from its own
-# `main`, and our `deploy` branch is main *plus* the YAML front-matter HF needs
-# at the top of README.md — so a release has to be merged into `deploy` rather
-# than shoved straight across, or the Space loses its build config.
+# `main`. The `deploy` branch adds the Space front matter and a release source
+# revision that the Docker build packages with the API.
 name: deploy
 
 on:
@@ -20,9 +19,7 @@ concurrency:
 
 jobs:
   verify:
-    # The same lint + tests + image build every branch gets. The docker-build
-    # job earns its keep here: the Space builds this exact root Dockerfile, so
-    # catching rot now beats catching it in prod four minutes later.
+    # Reuse the lint, tests, Compose builds, and root Space image build.
     uses: ./.github/workflows/ci.yml
 
   deploy:
@@ -50,8 +47,23 @@ jobs:
           git fetch --no-tags origin deploy
           git checkout -B deploy origin/deploy
           if ! git merge --no-ff "$GITHUB_SHA" -m "Merge: ${GITHUB_REF_NAME} into deploy"; then
-            echo "::error::Merge conflict against deploy — almost certainly README.md, where the HF front-matter lives. Resolve it locally, push deploy, then re-run this workflow."
+            git diff --name-only --diff-filter=U
+            echo "::error::The checked release conflicts with deploy. Reconcile the listed paths, preserving the Space front matter and the checked release source, before rerunning."
             exit 1
+          fi
+
+      - name: Record the verified release source revision
+        run: |
+          release_sha=$(git rev-parse "$GITHUB_SHA^{commit}")
+          if ! git diff --exit-code --name-only "$release_sha" HEAD -- . \
+            ':(exclude)README.md' ':(exclude)backend/BUILD_REVISION'; then
+            echo "::error::The deployment tree differs from the checked release."
+            exit 1
+          fi
+          printf '%s\n' "$release_sha" > backend/BUILD_REVISION
+          git add backend/BUILD_REVISION
+          if ! git diff --cached --quiet -- backend/BUILD_REVISION; then
+            git commit -m "build: record release source $release_sha"
           fi
 
       - name: Push deploy to origin

@@ -5,8 +5,50 @@ All notable changes to ResolveAI are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Releases are cut from `main`; pushing a `v*` tag runs the full lint/test/image
-gate and ships the tagged commit to the hosted demo.
+Releases are cut from `main`; pushing a `v*` tag runs the reusable CI workflow
+and publishes through the deployment branch. The actual hosted image and
+post-deployment smoke gates remain separate work.
+
+## [Unreleased]
+
+### Security and recovery
+
+- Public registration creates viewers and is disabled by default outside
+  development/test. The public demo requires a provisioned viewer; automatic
+  registration and use of a privileged demo account are rejected.
+- Added explicit dry-run account inventory, creation and role-change commands.
+  Existing staff accounts are not automatically modified.
+- Complete version 2 backups preserve complaints and related records in one
+  PostgreSQL snapshot. Restore verifies checksums/schema and requires an empty
+  target; conflicts roll back the operation. Legacy partial archives are rejected.
+
+- Database inserts now default to viewer through a forward migration that leaves
+  existing roles unchanged.
+- Refresh tokens have unique IDs and atomic single-use rotation; credential resets
+  invalidate refresh sessions. Legacy sessions require sign-in again.
+- Bcrypt inputs reject more than 72 UTF-8 bytes; hashing and verification run off
+  the async event loop. Account throttles and bounded Redis failures fail closed.
+- Production Streamlit requests use private verified HTTPS through Caddy; frontend
+  authentication failures clear partial state and provide bounded errors.
+
+### Classification
+
+- Persisted classification outcomes distinguish pending, success, unavailable,
+  manual and unknown legacy provenance. Total provider failure invents no labels.
+- Failed reclassification retains prior labels as stale. New outages enter human
+  review without automatic drafting; generation/regeneration reject stale inputs.
+- Queue/detail/workspace views expose outage state and unknown urgency. Manual
+  editing and durable retry workflows remain separate unfinished work.
+
+### Verification and documentation
+
+- Added guarded PostgreSQL migration, integrity, concurrency and restore tests,
+  with a separate CI job. SQLite tests now enforce foreign keys.
+- Added demo-client contract tests and corrected unsupported model, recovery,
+  safety, cost and workflow claims. Historical model scores are explicitly
+  identified as contaminated-split results, not current quality evidence.
+- Documented account provisioning, recovery, and the unvalidated reviewer-workflow
+  hypothesis. This work has not been deployed by the local verification step.
 
 ## [1.4.1] — 2026-08-21
 

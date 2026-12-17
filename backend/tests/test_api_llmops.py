@@ -53,9 +53,15 @@ def _log(**overrides):
 
 async def _seed(*rows) -> None:
     from app.database import engine
+    from app.models.complaint import Complaint
+    from app.models.resolution import Resolution
 
     factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as s:
+        # Guardrail-log fixtures need the complaint rows their drafts reference.
+        for complaint_id in {r.complaint_id for r in rows if isinstance(r, Resolution)}:
+            s.add(Complaint(id=complaint_id, narrative="Synthetic guardrail-log case"))
+        await s.flush()
         for r in rows:
             s.add(r)
         await s.commit()
@@ -159,6 +165,15 @@ class TestDrift:
             _log(complaint_id=extreme.id),  # re-classified: counts per event
             _log(complaint_id=unlabeled.id),
             _log(complaint_id=negative.id, operation="resolve"),  # non-classify excluded
+            _log(
+                complaint_id=negative.id,
+                operation="classify_unavailable",
+                provider="none",
+                prompt_tokens=None,
+                completion_tokens=None,
+                cost_usd=None,
+                latency_ms=1234,
+            ),
         )
         r = await client.get(DRIFT_URL, headers=_auth(token))
         assert r.status_code == 200
