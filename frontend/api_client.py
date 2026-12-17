@@ -29,7 +29,7 @@ _TOKEN_KEY = "access_token"
 _USER_KEY = "user"
 _DEMO_KEY = "demo_mode"
 
-# Shared walk-up account for recruiters/visitors who won't register. Its
+# Shared account for the public demo. Its
 # credentials are deliberately not secret — it can do nothing a self-registered
 # account couldn't, and the UI runs demo sessions read-only on top.
 DEMO_EMAIL = os.environ.get("DEMO_EMAIL", "demo@resolveai-demo.com")
