@@ -47,6 +47,9 @@ with httpx.Client(base_url="http://127.0.0.1:7860/api/v1", timeout=8) as client:
         try:
             live = client.get("/health")
             response = client.get("/ready", headers={"Authorization":"Bearer fixture-check"})
+            if live.status_code in (502, 503, 504) or response.status_code in (502, 504):
+                time.sleep(1)
+                continue
             body = response.json()
             if (live.status_code == 200 and live.json()["status"] == "ok"
                 and response.status_code == (200 if outage == "none" else 503)
@@ -94,6 +97,33 @@ print("Viewer login, refresh and local logout passed", sys.argv[1])
 PY
 }
 check none
+# A green API alone cannot establish that the dashboard can start a session.
+docker exec -i "$app" /opt/dashboard/bin/python - <<'PY'
+import asyncio
+import httpx
+from tornado.websocket import websocket_connect
+
+async def check_dashboard():
+    origin = "http://127.0.0.1:7860"
+    async with httpx.AsyncClient(base_url=origin) as client:
+        for _ in range(30):
+            page = await client.get("/")
+            if page.status_code == 200 and "Streamlit" in page.text:
+                break
+            await asyncio.sleep(1)
+        else:
+            raise SystemExit("Dashboard did not start")
+        assert (await client.get("/_stcore/health")).text == "ok"
+        assert (await client.get("/api/v1/unknown")).status_code == 404
+        assert (await client.post("/")).status_code == 403
+    ws = await websocket_connect("ws://127.0.0.1:7860/_stcore/stream",
+                                 subprotocols=["streamlit"], connect_timeout=5)
+    assert ws.selected_subprotocol == "streamlit"
+    ws.close()
+    print("Dashboard HTML, WebSocket and API routing passed")
+
+asyncio.run(check_dashboard())
+PY
 client_check "$incumbent" before
 for dependency in redis database; do
   container="$redis"

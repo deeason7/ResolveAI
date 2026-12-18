@@ -20,24 +20,26 @@ requests to the configured cloud provider.
 ## What runs where
 
 ```
-                Streamlit Community Cloud
- internet ───▶  frontend (Streamlit)  ── server-side ──▶  Hugging Face Space
-                                                          ├─ api (FastAPI)
-                                                          └─ job-worker
-                                                             (classification,
-                                                              resolution, index)
-                                                              │  (one container,
-                                                              │   supervisord)
-                    ┌──────────────┬──────────────┬──────────┴─────┐
-                    ▼              ▼              ▼                ▼
-                 Neon           Upstash       Qdrant Cloud      Neo4j Aura
-                 (Postgres)     (Redis)       (vectors)         (graph)
-                                                   LLM ▶ Groq (configured plan)
+Browser → Space HTTPS origin → nginx on 7860
+                              ├─ /api/ → FastAPI on loopback 8000
+                              └─ /     → Streamlit on loopback 8501
+                                         (including WebSockets)
+Streamlit → configured HTTPS Space origin → /api/
+FastAPI and the supervised job worker → managed stores and inference
 ```
 
-The browser only ever talks to Streamlit; Streamlit calls the Space's API
-server-side. That's why `ENVIRONMENT=production` leaving the API's CORS allow-list
-empty is correct here too — there's no cross-origin browser call to permit.
+Use the direct Space root as the candidate entry point. A visitor can request
+both services in one Space lifecycle. This avoids a second wake step at
+Community Cloud. Keep the independently hosted dashboard available as a
+fallback during validation. Its API still depends on the Space.
+
+The dashboard derives its HTTPS origin from the first host in the
+[Space runtime variables](https://huggingface.co/docs/hub/spaces-overview)
+`HF_SPACE_HOST` or `SPACE_HOST`. Leave both provider values untouched.
+The server-side dashboard uses this fixed address for authentication,
+including secure refresh cookies. Confirm the Space can reach its own
+public origin. Never use a visitor-supplied host or a third-party endpoint.
+CORS can remain closed. Confirm the [demo account](access.md) is a viewer.
 
 ## Prerequisites
 
@@ -51,7 +53,7 @@ from the providers' published terms; the table describes component roles only.
 | [Qdrant Cloud](https://cloud.qdrant.io) | Narrative embeddings |
 | [Neo4j Aura](https://neo4j.com/cloud/aura-free/) | Derived graph |
 | [Hugging Face](https://huggingface.co) | API and coordinated PostgreSQL job worker |
-| [Streamlit Community Cloud](https://streamlit.io/cloud) | Dashboard |
+| [Streamlit Community Cloud](https://streamlit.io/cloud) | Optional fallback dashboard |
 | [Groq](https://console.groq.com) | Cloud classification and drafting |
 
 ---
@@ -77,12 +79,12 @@ Create each service, then collect its connection details into a local
 
 ## 2. Backend → Hugging Face Space
 
-The root `Dockerfile` builds one image that runs the API and the hosted job
+The root `Dockerfile` builds one image that runs nginx, Streamlit, the API and the hosted job
 worker under `supervisord`. The worker handles all three job kinds in the same
 process and restarts independently of the API. See the [job runner's timing and
 recovery behavior](jobs.md#managed-space-worker).
 
-1. Create a Space with the Docker SDK and hardware appropriate to the workload.
+1. Verify the existing Docker Space and its hardware entitlement. Creating a new compute Space may require a paid plan.
 2. Add the Space front matter to the top of `README.md` on the revision it will
    build. The deployed GitHub branch `deploy` carries this header.
    ```yaml
@@ -96,7 +98,7 @@ recovery behavior](jobs.md#managed-space-worker).
    pinned: false
    ---
    ```
-   `app_port: 7860` matches the `PORT` the Dockerfile sets and uvicorn binds.
+   `app_port: 7860` matches the public nginx listener.
 3. Configure variables and secrets in the Space using `.env.free.example`.
    Use `ENVIRONMENT=production`, `JOB_BACKEND=postgres` and
    `LLM_SKIP_LOCAL=true` for this topology. Include `DB_REQUIRE_SSL`,
@@ -156,7 +158,7 @@ source and import counts before using a partially downloaded file.
 
 ---
 
-## 4. Frontend → Streamlit Community Cloud
+## 4. Optional fallback on Streamlit Community Cloud
 
 1. **New app** from your GitHub repo, reviewed dashboard branch, main file
    `frontend/app.py`. Select Python 3.11 in **Advanced settings**.
@@ -213,6 +215,21 @@ and observed results for the rehearsal. Repeat the approved checks after release
 
 ### Cold starts and stalled jobs
 
+Test the [direct Space URL](https://huggingface.co/docs/hub/spaces-embed)
+in a clean browser after observing a sleeping runtime via provider metadata.
+Make the first request to `/` without a prior health probe. Record whether
+hosting resumes without a click, time to the password input, WebSocket
+connection, viewer access and dashboard data. Require a real hosted pass
+before switching public links. A platform error before the gateway starts
+is outside the container's control.
+
+Once nginx accepts traffic, a temporary startup failure on `/` returns a
+non-cacheable 503 page. It checks the root with HEAD for up to about 90
+seconds and opens the dashboard when available. It never retries credentials
+or case changes. Deep links do not run this startup check. If it times out,
+inspect all four supervised processes and the public HTTPS connection.
+
+For the fallback dashboard,
 [Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app)
 documents hibernation after 12 hours without traffic. If the hosting page
 offers a wake button, use it first. Dashboard code runs only after that step.

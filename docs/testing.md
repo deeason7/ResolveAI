@@ -123,6 +123,10 @@ docker build --build-arg BUILD_REVISION="$(git rev-parse HEAD)" -t resolveai-spa
 bash scripts/check_space_runtime.sh resolveai-space:ci origin/main
 ```
 
+The gateway checks cover the root HTML, Streamlit health, WebSocket upgrade,
+API routing and rejection of a root POST. Verify a real browser separately
+using the [cold-start procedure](deployment-free.md#cold-starts-and-stalled-jobs).
+
 The main client registers a synthetic viewer. Both client modules exercise
 demo access, denied complaint submission, profile lookup, refresh and local
 sign-out. The candidate signs back in after each store has been stopped and

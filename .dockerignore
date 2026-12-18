@@ -1,4 +1,4 @@
-# The Space image uses the backend application, migrations, and supervisor.
+# The Space image uses the backend, gateway and dashboard.
 *
 !supervisord.conf
 !backend/
@@ -9,6 +9,19 @@ backend/*
 !backend/pyproject.toml
 !backend/uv.lock
 !backend/BUILD_REVISION
+
+!hosting/
+hosting/*
+!hosting/nginx.conf
+!hosting/dashboard.sh
+!frontend/
+frontend/*
+!frontend/*.py
+!frontend/pages/
+frontend/pages/*
+!frontend/pages/*.py
+!frontend/requirements.txt
+!hosting/starting.html
 
 # Keep local configuration and generated artifacts out of source directories.
 **/.*
