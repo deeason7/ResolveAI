@@ -86,6 +86,10 @@ def _inspect_panel(nodes: list[dict]) -> None:
         except ApiError:
             st.caption("No graph profile for this company.")
         else:
+            if profile.get("snapshot_at"):
+                st.caption(
+                    f"Public CFPB snapshot from {profile['snapshot_at']}. Staff intake is excluded."
+                )
             st.metric("Complaints", f"{profile['total_complaints']:,}")
             risk = profile["risk_score"]
             st.metric("Graph risk score", f"{risk:.2f}" if risk is not None else "n/a")

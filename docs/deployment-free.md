@@ -146,6 +146,10 @@ PY
 .venv/bin/python ../graph_seed/seed_graph.py --limit 500
 ```
 
+Before step 5, choose the graph mode. For a historical dashboard follow the
+[dedicated snapshot procedure](jobs.md#historical-graph-snapshots). The default
+incremental mode can count a seeded complaint again on its first worker replay.
+
 Inspect stage output and persisted state before retrying. The download,
 extraction, and import paths have known interruption limits. Verify the expected
 source and import counts before using a partially downloaded file.

@@ -62,16 +62,18 @@ class IndexWorker(DurableWorker):
             # The hosted worker also runs core job kinds. Initialize this
             # backend only when an index job needs it.
             vector_store = self.vector_store or await asyncio.to_thread(get_default_store)
-            graph_store = self.graph_store or get_default_graph_store()
             await asyncio.to_thread(
                 vector_store.upsert_complaint, str(complaint.id), vector, payload
             )
-            await graph_store.upsert_complaint_entities(
-                complaint_id=str(complaint.id),
-                company=complaint.company,
-                product=complaint.product,
-                issue=complaint.issue,
-            )
+            # Only the seeder owns historical snapshot counts.
+            if self.settings.graph_mode == "incremental":
+                graph_store = self.graph_store or get_default_graph_store()
+                await graph_store.upsert_complaint_entities(
+                    complaint_id=str(complaint.id),
+                    company=complaint.company,
+                    product=complaint.product,
+                    issue=complaint.issue,
+                )
             succeeded = True
         finally:
             # A partial external write can be stale even when a later store fails.
@@ -100,7 +102,7 @@ class IndexWorker(DurableWorker):
 
 async def main() -> None:
     logging.basicConfig(level=default_settings.log_level)
-    worker = IndexWorker(get_default_store(), get_default_graph_store())
+    worker = IndexWorker()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, worker.request_stop)

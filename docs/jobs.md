@@ -57,7 +57,7 @@ review event. A new batch request may admit another batch of eligible cases.
 ## Derived indexes
 
 Classification schedules an independent index job. Qdrant upserts by complaint
-ID, and Neo4j uses unique contribution receipts so replaying the same association
+ID. In the default incremental mode, Neo4j uses unique contribution receipts so replaying the same association
 does not repeatedly increment counters. Partial store failure retries indexing
 without rerunning inference. Job payloads retain extracted entities for replay.
 
@@ -77,6 +77,37 @@ in the PostgreSQL transaction. A process dying during an external write still
 requires reconciliation. Legacy aggregate baselines and taxonomy corrections
 need a canonical rebuild; receipts do not repair historical over-counts. Neither
 derived store is authoritative for review or case state.
+
+### Historical graph snapshots
+
+For a historical dashboard, set `GRAPH_MODE=snapshot` on the seeder, API
+and every worker. Index jobs continue updating Qdrant and leave Neo4j alone.
+The graph combines curated rules with complaints having a nonblank CFPB ID.
+Company profiles show the UTC extraction start. Staff intake stays out of
+these counts. Changes to imports appear only after a manual refresh.
+
+Use a dedicated empty Neo4j database for the first seed. Keep the old database
+available for rollback. Stop other graph writers and verify the target database,
+source import totals and available transaction capacity before either operation.
+Run from `backend/` with the intended environment loaded.
+
+```sh
+# Initial load only
+.venv/bin/python ../graph_seed/seed_graph.py --limit 500
+```
+
+Compare sample company and product totals with PostgreSQL and verify the
+profile timestamp. The limit selects companies by volume with name as the
+tie breaker. Product and issue counts cover the entire selected corpus.
+
+For a later refresh of that dedicated snapshot, use
+`.venv/bin/python ../graph_seed/seed_graph.py --limit 500 --replace-snapshot`.
+The seeder checks the snapshot marker and generation before deleting and
+rebuilding graph data in one transaction. A failed write rolls back the data.
+Schema constraints are created separately. Never use `--reset` in snapshot
+mode. If checks fail, stop and inspect the database. To return to incremental
+operation, switch all processes back to the prior database and mode together
+and reconcile any missed writes.
 
 ## Running and migration boundary
 

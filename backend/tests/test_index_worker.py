@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app.config import settings
 from app.models.complaint import Complaint
 from app.models.job import Job, JobKind, JobStatus
 from app.services.jobs import claim_job, enqueue_job
@@ -36,6 +37,36 @@ async def _seed(factory):
 def stores(monkeypatch):
     monkeypatch.setattr("app.workers.index_worker.embed_text", lambda _: [0.1, 0.2])
     return Mock(), AsyncMock()
+
+
+@pytest.mark.parametrize("injected", [False, True])
+async def test_snapshot_retries_vectors_without_graph_access(
+    factory, stores, monkeypatch, injected
+):
+    _, jid = await _seed(factory)
+    vector, graph = stores
+    init_graph = Mock(return_value=graph)
+    monkeypatch.setattr("app.workers.index_worker.get_default_graph_store", init_graph)
+    vector.upsert_complaint.side_effect = [ConnectionError("offline"), None]
+    worker = IndexWorker(
+        vector,
+        graph if injected else None,
+        settings=settings.model_copy(update={"graph_mode": "snapshot"}),
+        session_factory=factory,
+    )
+    assert await worker.run_once()
+    async with factory() as session:
+        job = await session.get(Job, jid)
+        assert job.status == JobStatus.queued and job.last_error_code == "dependency_unavailable"
+        job.next_attempt_at = datetime.utcnow() - timedelta(seconds=1)
+        await session.commit()
+    assert await worker.run_once()
+    async with factory() as session:
+        job = await session.get(Job, jid)
+        assert job.status == JobStatus.succeeded and job.attempts == 2
+    assert vector.upsert_complaint.call_count == 2
+    init_graph.assert_not_called()
+    graph.upsert_complaint_entities.assert_not_called()
 
 
 async def test_partial_store_failure_retries_same_payload_without_inference(factory, stores):
