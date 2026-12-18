@@ -231,13 +231,13 @@ class TestUpsert:
     async def test_company_and_product_increment(self, store, driver):
         await store.upsert_complaint_entities("cid", "ACME", "Mortgage", None)
         # one write for the company/product edge
-        query = driver.execute_query.call_args_list[0][0][0]
+        query = driver.execute_query.call_args_list[1][0][0]
         assert "HAS_COMPLAINTS_ABOUT" in query
-        assert driver.execute_query.call_args_list[0][1]["company"] == "ACME"
+        assert driver.execute_query.call_args_list[1][1]["company"] == "ACME"
 
     async def test_product_and_issue_increment(self, store, driver):
         await store.upsert_complaint_entities("cid", None, "Mortgage", "Servicing")
-        query = driver.execute_query.call_args_list[0][0][0]
+        query = driver.execute_query.call_args_list[1][0][0]
         assert "HAS_ISSUE" in query
 
     async def test_regulations_create_violated_edges(self, store, driver):
@@ -250,6 +250,16 @@ class TestUpsert:
     async def test_all_none_is_noop(self, store, driver):
         await store.upsert_complaint_entities("cid", None, None, None)
         driver.execute_query.assert_not_called()
+
+    async def test_retry_reuses_atomic_contribution_receipt(self, store, driver):
+        await store.upsert_complaint_entities("cid", "ACME", "Mortgage", None)
+        first = driver.execute_query.call_args
+        await store.upsert_complaint_entities("cid", "ACME", "Mortgage", None)
+        second = driver.execute_query.call_args
+        assert first.kwargs["receipt_id"] == second.kwargs["receipt_id"]
+        assert "receipt.applied = false" in first.args[0]
+        assert "receipt.applied = true" in first.args[0]
+        assert "REQUIRE r.id IS UNIQUE" in driver.execute_query.call_args_list[0].args[0]
 
     async def test_writes_use_write_routing(self, store, driver):
         from neo4j import RoutingControl
@@ -317,3 +327,38 @@ class TestFuzzyMatch:
         m = seed_graph.build_response_to_pattern(patterns)
         assert m["Untimely response"] == "untimely"
         assert m["Closed with monetary relief"] == "monetary_relief"
+
+
+class TestSnapshotBoundary:
+    @pytest.mark.parametrize(
+        ("mode", "reset", "replace"),
+        [("snapshot", True, False), ("incremental", False, True)],
+    )
+    async def test_incompatible_flags_stop_before_access(self, monkeypatch, mode, reset, replace):
+        monkeypatch.setattr(seed_graph.settings, "graph_mode", mode)
+        with pytest.raises(ValueError, match="incompatible"):
+            await seed_graph.seed(1, reset, replace)
+
+    @pytest.mark.parametrize(
+        ("replace", "nodes", "owned", "markers", "generations"),
+        [(False, 1, 0, 0, 0), (True, 0, 0, 0, 0), (True, 3, 2, 1, 1), (True, 3, 3, 1, 2)],
+    )
+    async def test_refuses_mixed_or_unowned_targets(
+        self, replace, nodes, owned, markers, generations
+    ):
+        tx = AsyncMock()
+        tx.run.return_value.single.return_value = {
+            "nodes": nodes,
+            "owned": owned,
+            "markers": markers,
+            "generations": generations,
+        }
+        with pytest.raises(ValueError):
+            await seed_graph._prepare_snapshot(tx, replace)
+        assert tx.run.await_count == 1
+        assert "DELETE" not in tx.run.await_args.args[0]
+
+    async def test_direct_snapshot_replay_skips_driver(self, monkeypatch, store, driver):
+        monkeypatch.setattr(seed_graph.settings, "graph_mode", "snapshot")
+        await store.upsert_complaint_entities("case", "A", "Card", "Fees")
+        driver.execute_query.assert_not_called()

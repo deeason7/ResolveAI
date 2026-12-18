@@ -16,9 +16,9 @@ Usage (inside the api container):
     PYTHONPATH=/app python /scripts/populate_vector_db.py --limit 1000
     PYTHONPATH=/app python /scripts/populate_vector_db.py --chunk-size 512
 
-Idempotent: re-running re-embeds and overwrites existing points (Qdrant upsert
-is last-writer-wins per id). Safe to interrupt and resume — you'll just
-re-process from the start, which costs CPU time but won't corrupt anything.
+Use a migrated database with the jobs table. Pause case changes and index
+workers during a backfill. Qdrant accepts the last write for each complaint,
+so a concurrent write from an earlier snapshot could replace a newer point.
 """
 
 from __future__ import annotations
@@ -44,8 +44,8 @@ else:
 from app.database import AsyncSessionLocal  # noqa: E402
 from app.models.complaint import Complaint  # noqa: E402
 from app.services.embedder import embed_batch  # noqa: E402
+from app.services.vector_payload import vector_input_query, vector_payload  # noqa: E402
 from app.services.vector_store import ComplaintPoint, get_default_store  # noqa: E402
-from sqlmodel import select  # noqa: E402  (after sys.path bootstrap above)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -55,53 +55,41 @@ logging.basicConfig(
 log = logging.getLogger("populate_vector_db")
 
 DEFAULT_CHUNK_SIZE = 256  # matches spec; also the embed batch size
-NARRATIVE_PREVIEW_LEN = 200
-
-
-def _build_payload(c: Complaint) -> dict:
-    """Searchable + display fields stored alongside the vector."""
-    preview = (c.narrative or "")[:NARRATIVE_PREVIEW_LEN]
-    if c.narrative and len(c.narrative) > NARRATIVE_PREVIEW_LEN:
-        preview += "…"
-    return {
-        "product": c.product,
-        "company": c.company,
-        "company_response": c.company_response,
-        "state": c.state,
-        "sentiment": c.sentiment,  # None until SLM has run
-        "narrative_preview": preview,
-    }
+MAX_CHUNK_SIZE = 1024
+VectorInput = tuple[Complaint, dict | None]
 
 
 async def _process_chunk(
-    rows: list[Complaint],
+    rows: list[VectorInput],
     store,
 ) -> tuple[int, int]:
     """Embed + upsert one chunk. Returns (embedded, skipped)."""
-    valid = [r for r in rows if r.narrative and r.narrative.strip()]
+    valid = [(case, payload) for case, payload in rows if case.narrative.strip()]
     skipped = len(rows) - len(valid)
     if not valid:
         return 0, skipped
 
-    texts = [r.narrative for r in valid]
+    texts = [case.narrative for case, _ in valid]
     # Embedding is CPU-bound and sync — push it off the event loop so the
-    # Postgres cursor can keep streaming the next page in the background.
+    # remaining application tasks can continue during inference.
     vectors = await asyncio.to_thread(embed_batch, texts, len(texts), False)
 
     points = [
         ComplaintPoint(
             complaint_id=r.id,
             embedding=v,
-            payload=_build_payload(r),
+            payload=vector_payload(r, payload),
         )
-        for r, v in zip(valid, vectors, strict=True)
+        for (r, payload), v in zip(valid, vectors, strict=True)
     ]
-    store.upsert_batch(points)
+    await asyncio.to_thread(store.upsert_batch, points)
     return len(valid), skipped
 
 
 async def populate(chunk_size: int, limit: int | None) -> None:
-    store = get_default_store()
+    if not 1 <= chunk_size <= MAX_CHUNK_SIZE:
+        raise ValueError(f"chunk_size must be between 1 and {MAX_CHUNK_SIZE}")
+    store = await asyncio.to_thread(get_default_store)
     log.info(
         "starting backfill into collection=%s (chunk_size=%d, limit=%s)",
         store.collection_name,
@@ -113,17 +101,17 @@ async def populate(chunk_size: int, limit: int | None) -> None:
     total_embedded = 0
     total_skipped = 0
     chunks = 0
-    chunk: list[Complaint] = []
+    chunk: list[VectorInput] = []
 
     async with AsyncSessionLocal() as session:
-        stmt = select(Complaint).order_by(Complaint.id)
+        stmt = vector_input_query().order_by(Complaint.id)
         if limit is not None:
             stmt = stmt.limit(limit)
         stmt = stmt.execution_options(yield_per=chunk_size)
 
-        result = await session.stream_scalars(stmt)
-        async for row in result:
-            chunk.append(row)
+        result = await session.stream(stmt)
+        async for case, metadata in result:
+            chunk.append((case, metadata))
             if len(chunk) >= chunk_size:
                 embedded, skipped = await _process_chunk(chunk, store)
                 total_embedded += embedded
@@ -155,7 +143,7 @@ async def populate(chunk_size: int, limit: int | None) -> None:
             )
 
     elapsed = time.monotonic() - started
-    final_count = store.collection_count()
+    final_count = await asyncio.to_thread(store.collection_count)
     log.info(
         "done: embedded=%d skipped=%d chunks=%d in %.1fs (%.0f rows/s); collection now has %d points",
         total_embedded,

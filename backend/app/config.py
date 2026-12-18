@@ -6,7 +6,10 @@ running locally). Inside Docker every value comes from env_file in
 docker-compose.yml, so no .env file ships in the container image.
 """
 
-from pydantic import Field
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,6 +56,23 @@ class Settings(BaseSettings):
     # PEL rows pointing at messages that no longer exist. 0 disables trimming.
     stream_maxlen: int = Field(default=10000, ge=0)
 
+    # PostgreSQL is the only authoritative queue. Redis settings above are kept
+    # for the legacy cutover inventory; they never select a fallback worker.
+    job_backend: Literal["postgres"] = "postgres"
+    job_poll_seconds: float = Field(default=2.0, gt=0)
+    job_wake_file: Path | None = None
+    job_catchup_seconds: float = Field(default=3600, gt=0)
+    job_lease_seconds: float = Field(default=120.0, ge=1)
+    job_heartbeat_seconds: float = Field(default=30.0, gt=0)
+    job_max_pending: int = Field(default=10000, ge=1)
+    job_max_attempts: int = Field(default=3, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def validate_job_timing(self):
+        if self.job_heartbeat_seconds >= self.job_lease_seconds:
+            raise ValueError("job_heartbeat_seconds must be less than job_lease_seconds")
+        return self
+
     # Qdrant
     qdrant_host: str = "qdrant"
     qdrant_port: int = 6333
@@ -68,6 +88,7 @@ class Settings(BaseSettings):
     # Managed Neo4j (Aura) names the db after the instance id, not "neo4j";
     # override with NEO4J_DATABASE. Community/Docker keep the single "neo4j".
     neo4j_database: str = "neo4j"
+    graph_mode: Literal["incremental", "snapshot"] = "incremental"
 
     # Ollama (primary classifier — fine-tuned Qwen2.5-3B served locally)
     ollama_base_url: str = "http://ollama:11434"
@@ -87,7 +108,7 @@ class Settings(BaseSettings):
     # LLM client behavior
     llm_timeout_s: float = 30.0
     classification_max_retries: int = 2
-    # Cloud providers cap free-tier throughput (Groq: ~12K tokens/min). On a 429
+    # Cloud providers cap free-tier throughput. On a 429
     # the client honors the provider's Retry-After hint and re-tries the SAME
     # provider up to this many times before giving up to the fallback chain — so
     # a batch enqueue paces itself to the budget instead of fail-closing a chunk
@@ -96,7 +117,7 @@ class Settings(BaseSettings):
     # Wait used only when a 429 carries no usable Retry-After header.
     llm_rate_limit_backoff_s: float = 10.0
     # Proactive tokens-per-minute pacing for the cloud provider. Groq's free
-    # tier meters *tokens* per minute (~12K on the free tier); a burst of
+    # tier meters *tokens* per minute; a burst of
     # back-to-back completions trips it, and instructor swallows the 429 into a
     # retry exception before the reactive Retry-After backoff above can see it —
     # so the call fail-closes to the deterministic fallback. A token bucket
@@ -122,6 +143,16 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
+    # Unset keeps local/test setup usable; every other environment fails closed.
+    # Explicitly enabled registration still grants viewer access only.
+    public_registration_enabled: bool | None = None
+    demo_email: str = "demo@resolveai-demo.com"
+
+    @property
+    def registration_enabled(self) -> bool:
+        if self.public_registration_enabled is not None:
+            return self.public_registration_enabled
+        return self.environment in {"development", "test"}
 
 
 settings = Settings()

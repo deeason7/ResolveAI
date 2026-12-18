@@ -1,22 +1,38 @@
-# Build-context trimming for the root (Hugging Face Space) image. That build's
-# context is the repo root and it bundles only backend/, so keep the 800 MB+ dev
-# virtualenv, caches, and VCS metadata out — they'd bloat the image and bust the
-# layer cache on every change. (Does not affect the compose builds, whose
-# context is ./backend or ./frontend.)
-.git/
-.gitignore
-**/.venv/
-**/__pycache__/
-**/*.pyc
-**/.ruff_cache/
-**/*.egg-info/
-.env
-.env.*
+# The Space image uses the backend, gateway and dashboard.
+*
+!supervisord.conf
+!backend/
+backend/*
+!backend/app/
+!backend/alembic/
+!backend/alembic.ini
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/BUILD_REVISION
 
-# Not part of the single-container API image (the API + workers live in backend/)
-frontend/
-fine_tuning/
-graph_seed/
-scripts/
-docs/
-*.md
+!hosting/
+hosting/*
+!hosting/nginx.conf
+!hosting/dashboard.sh
+!frontend/
+frontend/*
+!frontend/*.py
+!frontend/pages/
+frontend/pages/*
+!frontend/pages/*.py
+!frontend/requirements.txt
+!hosting/starting.html
+
+# Keep local configuration and generated artifacts out of source directories.
+**/.*
+**/venv/
+**/__pycache__/
+**/*.py[co]
+**/*.egg-info/
+**/tests/
+**/test-results/
+**/backups/
+**/secrets.*
+**/credentials.*
+**/*.pem
+**/*.key

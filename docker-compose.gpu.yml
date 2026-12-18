@@ -1,7 +1,7 @@
 # GPU overlay for a single-box live run on an NVIDIA host.
 #
 # Use together with the base prod compose and the local-llm profile:
-#   docker compose -f docker-compose.prod.yml -f docker-compose.gpu.yml --profile local-llm up -d --build
+#   docker compose --env-file .env.production -f docker-compose.prod.yml -f docker-compose.gpu.yml --profile local-llm up -d --build
 #
 # What it adds:
 #   - Hands the ollama container the GPU. Needs the NVIDIA driver +
@@ -11,7 +11,7 @@
 #     the GGUF and Modelfile from inside the container (at /models).
 #   - Keeps the model resident in VRAM (KEEP_ALIVE) and serves several requests
 #     concurrently (NUM_PARALLEL) so a batch run isn't bottlenecked on reloads.
-#   - Publishes the API on the host so you can monitor headlessly
+#   - Publishes the API on host loopback so you can monitor headlessly
 #     (curl localhost:8000/api/v1/health, or /api/docs over an SSH tunnel).
 #
 # If `ollama create` ever errors on the model architecture, bump the ollama
@@ -34,4 +34,4 @@ services:
 
   api:
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"

@@ -1,0 +1,19 @@
+# The dashboard loads its Python modules and pages from the frontend context.
+*
+!*.py
+!pages/
+!requirements.txt
+
+# Keep local configuration and generated artifacts out of source directories.
+**/.*
+**/venv/
+**/__pycache__/
+**/*.py[co]
+**/*.egg-info/
+**/tests/
+**/test-results/
+**/backups/
+**/secrets.*
+**/credentials.*
+**/*.pem
+**/*.key

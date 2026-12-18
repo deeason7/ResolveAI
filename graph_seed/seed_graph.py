@@ -5,7 +5,7 @@ Two sources, as designed in Phase 3:
   - CURATED (this directory's JSON): Regulation and ResolutionPattern nodes —
     domain knowledge the complaint data doesn't contain.
   - MINED (Postgres complaints table): Product, Issue, and Company nodes plus
-    the edges between them — aggregated straight from the 200K rows.
+    the edges between them — aggregated from the selected corpus.
 
 Build order matters (edges need both endpoints to exist first):
   1. constraints (uniqueness on node keys → MERGE is fast and safe)
@@ -14,17 +14,10 @@ Build order matters (edges need both endpoints to exist first):
   4. resolution patterns + ADDRESSES        (curated, linked to issues)
   5. companies + HAS_COMPLAINTS_ABOUT + RESOLVED_WITH (mined, top-N by volume)
 
-Idempotent: every write is MERGE/SET, so re-running updates in place. Use
---reset to wipe the graph first for a clean rebuild.
-
-Usage (inside the api container, with the stack up):
-    PYTHONPATH=/app python /scripts/seed_graph.py            # graph_seed is bind-mounted? see note
-    PYTHONPATH=/app python graph_seed/seed_graph.py --limit 500
-    PYTHONPATH=/app python graph_seed/seed_graph.py --reset
-
-Note: graph_seed/ is not bind-mounted into the api container by default; run
-this from the host venv (Neo4j on localhost:7688, Postgres on localhost:5433)
-or add a bind mount. The --neo4j-uri / DATABASE_URL come from settings/env.
+Incremental seeding updates present relationships without pruning old ones.
+For a dedicated public corpus set GRAPH_MODE=snapshot on both seed and worker.
+Run PYTHONPATH=/app python /graph_seed/seed_graph.py --limit 500 in the API
+container. See docs/jobs.md for the explicit snapshot replacement procedure.
 """
 
 from __future__ import annotations
@@ -35,6 +28,7 @@ import json
 import logging
 import math
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Bootstrap: make `app.*` importable whether run from repo root or the container.
@@ -137,16 +131,12 @@ def _load_json(name: str) -> list[dict]:
 
 
 async def _unwind(session, query: str, rows: list[dict | str], batch: int = NEO4J_BATCH) -> int:
-    """Run an UNWIND $rows query in chunks inside managed write transactions."""
+    """Send bounded batches within the caller's transaction."""
     written = 0
     for i in range(0, len(rows), batch):
         chunk = rows[i : i + batch]
-
-        async def _tx(tx, _chunk=chunk):
-            result = await tx.run(query, rows=_chunk)
-            await result.consume()
-
-        await session.execute_write(_tx)
+        result = await session.run(query, rows=chunk)
+        await result.consume()
         written += len(chunk)
     return written
 
@@ -157,11 +147,19 @@ async def _unwind(session, query: str, rows: list[dict | str], batch: int = NEO4
 async def mine_postgres(top_n: int) -> dict:
     """Pull every aggregate the graph needs in one Postgres session."""
     async with AsyncSessionLocal() as s:
+        await s.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        scope = "SELECT * FROM complaints"
+        if settings.graph_mode == "snapshot":
+            scope += " WHERE NULLIF(btrim(cfpb_complaint_id), '') IS NOT NULL"
+
+        def corpus_sql(query: str):
+            return text(f"WITH corpus AS ({scope}) " + query)
+
         products = [
             r["product"]
             for r in (
                 await s.execute(
-                    text("SELECT DISTINCT product FROM complaints WHERE product IS NOT NULL")
+                    corpus_sql("SELECT DISTINCT product FROM corpus WHERE product IS NOT NULL")
                 )
             ).mappings()
         ]
@@ -169,7 +167,7 @@ async def mine_postgres(top_n: int) -> dict:
             r["issue"]
             for r in (
                 await s.execute(
-                    text("SELECT DISTINCT issue FROM complaints WHERE issue IS NOT NULL")
+                    corpus_sql("SELECT DISTINCT issue FROM corpus WHERE issue IS NOT NULL")
                 )
             ).mappings()
         ]
@@ -177,8 +175,8 @@ async def mine_postgres(top_n: int) -> dict:
             dict(r)
             for r in (
                 await s.execute(
-                    text(
-                        "SELECT product, issue, count(*) AS freq FROM complaints "
+                    corpus_sql(
+                        "SELECT product, issue, count(*) AS freq FROM corpus "
                         "WHERE product IS NOT NULL AND issue IS NOT NULL "
                         "GROUP BY product, issue"
                     )
@@ -189,12 +187,12 @@ async def mine_postgres(top_n: int) -> dict:
             dict(r)
             for r in (
                 await s.execute(
-                    text(
+                    corpus_sql(
                         "SELECT company, count(*) AS total, "
                         "  sum(CASE WHEN company_response = ANY(:adverse) THEN 1 ELSE 0 END) "
                         "    AS adverse "
-                        "FROM complaints WHERE company IS NOT NULL "
-                        "GROUP BY company ORDER BY total DESC LIMIT :limit"
+                        "FROM corpus WHERE company IS NOT NULL "
+                        "GROUP BY company ORDER BY total DESC, company ASC LIMIT :limit"
                     ),
                     {"adverse": list(ADVERSE_RESPONSES), "limit": top_n},
                 )
@@ -208,8 +206,8 @@ async def mine_postgres(top_n: int) -> dict:
                 dict(r)
                 for r in (
                     await s.execute(
-                        text(
-                            "SELECT company, product, count(*) AS cnt FROM complaints "
+                        corpus_sql(
+                            "SELECT company, product, count(*) AS cnt FROM corpus "
                             "WHERE company = ANY(:names) AND product IS NOT NULL "
                             "GROUP BY company, product"
                         ),
@@ -221,8 +219,8 @@ async def mine_postgres(top_n: int) -> dict:
                 dict(r)
                 for r in (
                     await s.execute(
-                        text(
-                            "SELECT company, company_response, count(*) AS cnt FROM complaints "
+                        corpus_sql(
+                            "SELECT company, company_response, count(*) AS cnt FROM corpus "
                             "WHERE company = ANY(:names) AND company_response IS NOT NULL "
                             "GROUP BY company, company_response"
                         ),
@@ -244,151 +242,193 @@ async def mine_postgres(top_n: int) -> dict:
 # ---------------- Orchestration ----------------
 
 
-async def seed(top_n: int, reset: bool) -> None:
+async def _write_graph(session, data, regulations, patterns) -> None:
+    # 2. taxonomy (mined)
+    await _unwind(
+        session,
+        "UNWIND $rows AS name MERGE (p:Product {name: name})",
+        data["products"],
+    )
+    await _unwind(
+        session,
+        "UNWIND $rows AS name MERGE (i:Issue {name: name})",
+        data["issues"],
+    )
+    await _unwind(
+        session,
+        "UNWIND $rows AS row "
+        "MATCH (p:Product {name: row.product}) MATCH (i:Issue {name: row.issue}) "
+        "MERGE (p)-[h:HAS_ISSUE]->(i) SET h.frequency = row.freq",
+        data["product_issue"],
+    )
+
+    # 3. regulations (curated) + edges into taxonomy
+    await _unwind(
+        session,
+        "UNWIND $rows AS row MERGE (r:Regulation {id: row.id}) "
+        "SET r.title = row.title, r.cfr_reference = row.cfr_reference, "
+        "    r.implementing_regulation = row.implementing_regulation, "
+        "    r.summary = row.summary, r.key_provisions = row.key_provisions",
+        regulations,
+    )
+    applies_to = [
+        {"reg_id": reg["id"], "product": prod}
+        for reg in regulations
+        for prod in match_products_to_regulation(reg["applies_to"], data["products"])
+    ]
+    await _unwind(
+        session,
+        "UNWIND $rows AS row MATCH (r:Regulation {id: row.reg_id}) "
+        "MATCH (p:Product {name: row.product}) MERGE (r)-[:APPLIES_TO]->(p)",
+        applies_to,
+    )
+    # GOVERNED_BY derived transitively: reg APPLIES_TO product HAS_ISSUE issue
+    await session.run(
+        "MATCH (r:Regulation)-[:APPLIES_TO]->(:Product)-[:HAS_ISSUE]->(i:Issue) "
+        "MERGE (i)-[:GOVERNED_BY]->(r)"
+    )
+
+    # 4. resolution patterns (curated) + ADDRESSES
+    await _unwind(
+        session,
+        "UNWIND $rows AS row MERGE (rp:ResolutionPattern {id: row.id}) "
+        "SET rp.pattern_type = row.pattern_type, rp.description = row.description, "
+        "    rp.success_rate = row.success_rate",
+        patterns,
+    )
+    addresses = [
+        {"pattern_id": p["id"], "issue": iss}
+        for p in patterns
+        for iss in match_issues_to_pattern(p.get("addresses", []), data["issues"])
+    ]
+    await _unwind(
+        session,
+        "UNWIND $rows AS row MATCH (rp:ResolutionPattern {id: row.pattern_id}) "
+        "MATCH (i:Issue {name: row.issue}) MERGE (rp)-[:ADDRESSES]->(i)",
+        addresses,
+    )
+
+    # 5. companies (mined) + edges
+    max_total = data["companies"][0]["total"] if data["companies"] else 0
+    company_rows = [
+        {
+            "name": c["company"],
+            "total": int(c["total"]),
+            "risk_score": compute_risk_score(
+                int(c["total"]), int(c["adverse"] or 0), int(max_total)
+            ),
+        }
+        for c in data["companies"]
+    ]
+    await _unwind(
+        session,
+        "UNWIND $rows AS row MERGE (c:Company {name: row.name}) "
+        "SET c.total_complaints = row.total, c.risk_score = row.risk_score",
+        company_rows,
+    )
+    await _unwind(
+        session,
+        "UNWIND $rows AS row MATCH (c:Company {name: row.company}) "
+        "MATCH (p:Product {name: row.product}) "
+        "MERGE (c)-[h:HAS_COMPLAINTS_ABOUT]->(p) SET h.count = row.cnt",
+        [
+            {"company": r["company"], "product": r["product"], "cnt": int(r["cnt"])}
+            for r in data["company_product"]
+        ],
+    )
+    resp_to_pattern = build_response_to_pattern(patterns)
+    resolved_with = [
+        {
+            "company": r["company"],
+            "pattern_id": resp_to_pattern[r["company_response"]],
+            "cnt": int(r["cnt"]),
+        }
+        for r in data["company_response"]
+        if r["company_response"] in resp_to_pattern
+    ]
+    await _unwind(
+        session,
+        "UNWIND $rows AS row MATCH (c:Company {name: row.company}) "
+        "MATCH (rp:ResolutionPattern {id: row.pattern_id}) "
+        "MERGE (c)-[res:RESOLVED_WITH]->(rp) SET res.count = row.cnt",
+        resolved_with,
+    )
+
+
+async def _prepare_snapshot(tx, replace: bool) -> None:
+    """Only replace a dedicated, previously marked snapshot. Never adopt legacy data."""
+    result = await tx.run(
+        "MATCH (n) RETURN count(n) AS nodes, count(n.resolveai_snapshot) AS owned, "
+        "count(DISTINCT n.resolveai_snapshot) AS generations, "
+        "count(CASE WHEN n:ResolveAISnapshot AND n.scope = 'cfpb' THEN 1 END) AS markers"
+    )
+    state = await result.single()
+    if not replace:
+        if state["nodes"]:
+            raise ValueError("Initial snapshot requires an empty graph")
+        return
+    if state["markers"] != 1 or state["nodes"] != state["owned"]:
+        raise ValueError("Replacement requires a dedicated ResolveAI snapshot")
+    if state["generations"] != 1:
+        raise ValueError("Mixed snapshot generations")
+    result = await tx.run(
+        "MATCH (n)-[r]->() WHERE r.resolveai_snapshot IS NULL "
+        "OR r.resolveai_snapshot <> n.resolveai_snapshot RETURN r LIMIT 1"
+    )
+    if await result.single():
+        raise ValueError("Unexpected relationship in snapshot")
+    await tx.run("MATCH ()-[r]->() WHERE r.resolveai_snapshot IS NOT NULL DELETE r")
+    await tx.run("MATCH (n) WHERE n.resolveai_snapshot IS NOT NULL DELETE n")
+
+
+async def seed(top_n: int, reset: bool, replace_snapshot: bool = False) -> None:
+    snapshot = settings.graph_mode == "snapshot"
+    if top_n < 1 or (snapshot and reset) or (replace_snapshot and not snapshot):
+        raise ValueError("Invalid limit or incompatible graph mode and replacement flags")
     regulations = _load_json("regulations.json")
     patterns = _load_json("resolution_patterns.json")
-
-    driver = AsyncGraphDatabase.driver(
-        settings.neo4j_uri, auth=(settings.neo4j_user, settings.neo4j_password)
-    )
-    try:
-        await driver.verify_connectivity()
-        log.info("connected to Neo4j at %s", settings.neo4j_uri)
-
-        log.info("mining Postgres aggregates (top %d companies)...", top_n)
-        data = await mine_postgres(top_n)
-        log.info(
-            "mined: %d products, %d issues, %d product-issue pairs, %d companies",
-            len(data["products"]),
-            len(data["issues"]),
-            len(data["product_issue"]),
-            len(data["companies"]),
-        )
-
-        async with driver.session(database=settings.neo4j_database) as session:
-            if reset:
-                log.warning("--reset: deleting all nodes and relationships")
-                await session.run("MATCH (n) DETACH DELETE n")
-
-            # 1. constraints
-            for c in _CONSTRAINTS:
-                await session.run(c)
-
-            # 2. taxonomy (mined)
-            await _unwind(
-                session,
-                "UNWIND $rows AS name MERGE (p:Product {name: name})",
-                data["products"],
-            )
-            await _unwind(
-                session,
-                "UNWIND $rows AS name MERGE (i:Issue {name: name})",
-                data["issues"],
-            )
-            await _unwind(
-                session,
-                "UNWIND $rows AS row "
-                "MATCH (p:Product {name: row.product}) MATCH (i:Issue {name: row.issue}) "
-                "MERGE (p)-[h:HAS_ISSUE]->(i) SET h.frequency = row.freq",
-                data["product_issue"],
-            )
-
-            # 3. regulations (curated) + edges into taxonomy
-            await _unwind(
-                session,
-                "UNWIND $rows AS row MERGE (r:Regulation {id: row.id}) "
-                "SET r.title = row.title, r.cfr_reference = row.cfr_reference, "
-                "    r.implementing_regulation = row.implementing_regulation, "
-                "    r.summary = row.summary, r.key_provisions = row.key_provisions",
-                regulations,
-            )
-            applies_to = [
-                {"reg_id": reg["id"], "product": prod}
-                for reg in regulations
-                for prod in match_products_to_regulation(reg["applies_to"], data["products"])
-            ]
-            await _unwind(
-                session,
-                "UNWIND $rows AS row MATCH (r:Regulation {id: row.reg_id}) "
-                "MATCH (p:Product {name: row.product}) MERGE (r)-[:APPLIES_TO]->(p)",
-                applies_to,
-            )
-            # GOVERNED_BY derived transitively: reg APPLIES_TO product HAS_ISSUE issue
-            await session.run(
-                "MATCH (r:Regulation)-[:APPLIES_TO]->(:Product)-[:HAS_ISSUE]->(i:Issue) "
-                "MERGE (i)-[:GOVERNED_BY]->(r)"
-            )
-
-            # 4. resolution patterns (curated) + ADDRESSES
-            await _unwind(
-                session,
-                "UNWIND $rows AS row MERGE (rp:ResolutionPattern {id: row.id}) "
-                "SET rp.pattern_type = row.pattern_type, rp.description = row.description, "
-                "    rp.success_rate = row.success_rate",
-                patterns,
-            )
-            addresses = [
-                {"pattern_id": p["id"], "issue": iss}
-                for p in patterns
-                for iss in match_issues_to_pattern(p.get("addresses", []), data["issues"])
-            ]
-            await _unwind(
-                session,
-                "UNWIND $rows AS row MATCH (rp:ResolutionPattern {id: row.pattern_id}) "
-                "MATCH (i:Issue {name: row.issue}) MERGE (rp)-[:ADDRESSES]->(i)",
-                addresses,
-            )
-
-            # 5. companies (mined) + edges
-            max_total = data["companies"][0]["total"] if data["companies"] else 0
-            company_rows = [
-                {
-                    "name": c["company"],
-                    "total": int(c["total"]),
-                    "risk_score": compute_risk_score(
-                        int(c["total"]), int(c["adverse"] or 0), int(max_total)
-                    ),
-                }
-                for c in data["companies"]
-            ]
-            await _unwind(
-                session,
-                "UNWIND $rows AS row MERGE (c:Company {name: row.name}) "
-                "SET c.total_complaints = row.total, c.risk_score = row.risk_score",
-                company_rows,
-            )
-            await _unwind(
-                session,
-                "UNWIND $rows AS row MATCH (c:Company {name: row.company}) "
-                "MATCH (p:Product {name: row.product}) "
-                "MERGE (c)-[h:HAS_COMPLAINTS_ABOUT]->(p) SET h.count = row.cnt",
-                [
-                    {"company": r["company"], "product": r["product"], "cnt": int(r["cnt"])}
-                    for r in data["company_product"]
-                ],
-            )
-            resp_to_pattern = build_response_to_pattern(patterns)
-            resolved_with = [
-                {
-                    "company": r["company"],
-                    "pattern_id": resp_to_pattern[r["company_response"]],
-                    "cnt": int(r["cnt"]),
-                }
-                for r in data["company_response"]
-                if r["company_response"] in resp_to_pattern
-            ]
-            await _unwind(
-                session,
-                "UNWIND $rows AS row MATCH (c:Company {name: row.company}) "
-                "MATCH (rp:ResolutionPattern {id: row.pattern_id}) "
-                "MERGE (c)-[res:RESOLVED_WITH]->(rp) SET res.count = row.cnt",
-                resolved_with,
-            )
-
-            counts = await _summarize(session)
-        log.info("seed complete. graph now holds: %s", counts)
-    finally:
-        await driver.close()
+    captured = datetime.now(UTC).isoformat()
+    data = await mine_postgres(top_n)
+    if snapshot and not data["companies"]:
+        raise ValueError("No imported companies. Refusing to publish an empty snapshot")
+    async with (
+        AsyncGraphDatabase.driver(
+            settings.neo4j_uri, auth=(settings.neo4j_user, settings.neo4j_password)
+        ) as driver,
+        driver.session(database=settings.neo4j_database) as session,
+    ):
+        if snapshot and not replace_snapshot:
+            existing = await session.run("MATCH (n) RETURN 1 AS present LIMIT 1")
+            if await existing.single():
+                raise ValueError("Initial snapshot requires an empty graph")
+        for constraint in _CONSTRAINTS:
+            await (await session.run(constraint)).consume()
+        if snapshot:
+            await (
+                await session.run(
+                    "CREATE CONSTRAINT snapshot_scope IF NOT EXISTS "
+                    "FOR (m:ResolveAISnapshot) REQUIRE m.scope IS UNIQUE"
+                )
+            ).consume()
+        async with await session.begin_transaction() as tx:
+            if snapshot:
+                await _prepare_snapshot(tx, replace_snapshot)
+            else:
+                if await (await tx.run("MATCH (m:ResolveAISnapshot) RETURN m LIMIT 1")).single():
+                    raise ValueError("Refusing incremental seeding of a historical snapshot")
+                if reset:
+                    await tx.run("MATCH (n) DETACH DELETE n")
+            await _write_graph(tx, data, regulations, patterns)
+            if snapshot:
+                await tx.run(
+                    "CREATE (:ResolveAISnapshot {company_limit: $limit, scope: 'cfpb'})",
+                    limit=top_n,
+                )
+                await tx.run("MATCH (n) SET n.resolveai_snapshot = $stamp", stamp=captured)
+                await tx.run("MATCH ()-[r]->() SET r.resolveai_snapshot = $stamp", stamp=captured)
+            counts = await _summarize(tx)
+            await tx.commit()
+        log.info("Graph seed completed. Scope=%s counts=%s", settings.graph_mode, counts)
 
 
 async def _summarize(session) -> dict:
@@ -420,12 +460,15 @@ def _parse_args() -> argparse.Namespace:
         help=f"Top-N companies by volume to load (default {TOP_COMPANIES_DEFAULT}).",
     )
     p.add_argument("--reset", action="store_true", help="Wipe the graph before seeding.")
+    p.add_argument(
+        "--replace-snapshot", action="store_true", help="Replace a dedicated public snapshot"
+    )
     return p.parse_args()
 
 
 def main() -> None:
     args = _parse_args()
-    asyncio.run(seed(top_n=args.limit, reset=args.reset))
+    asyncio.run(seed(top_n=args.limit, reset=args.reset, replace_snapshot=args.replace_snapshot))
 
 
 if __name__ == "__main__":

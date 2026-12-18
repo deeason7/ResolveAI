@@ -20,12 +20,13 @@ set of complaint_ids already labeled by this source and skip them.
 Re-running the script after a crash, a daily-cap exit, or a planned
 restart simply continues where the previous run stopped.
 
-Usage (inside the api container):
+Usage inside a one-off labeling container with a prepared database:
 
-    PYTHONPATH=/app python /fine_tuning/01_prepare_labels.py
-    PYTHONPATH=/app python /fine_tuning/01_prepare_labels.py --limit 100
-    PYTHONPATH=/app python /fine_tuning/01_prepare_labels.py --provider bedrock --concurrency 5
-    PYTHONPATH=/app python /fine_tuning/01_prepare_labels.py --provider groq --concurrency 3
+    PYTHONPATH=/app python /fine_tuning/01_prepare_labels.py --provider groq --limit 100
+
+For Bedrock, follow docs/deployment.md#local-access-and-labeling to mount a
+dedicated credentials file for that invocation only. Provider calls may incur
+charges and write labels to the configured database.
 
 Exit codes:
     0  — finished cleanly (either hit --limit or labeled every candidate)
@@ -234,8 +235,7 @@ def _make_client(provider: str):
                 "pyproject.toml change (`docker compose build api`)."
             )
             sys.exit(2)
-        # boto3 picks creds from ~/.aws/credentials (mounted into the
-        # container) or AWS_* env vars; we only specify the region.
+        # The labeling container supplies credentials through the SDK provider chain.
         bedrock = boto3.client("bedrock-runtime", region_name=settings.aws_region)
         # BEDROCK_JSON over BEDROCK_TOOLS: Llama 3.x on Bedrock supports
         # tool use but rejects `toolConfig.toolChoice.tool` (forced selection),

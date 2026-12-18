@@ -13,25 +13,29 @@ httpx.Client whose cookie jar survives Streamlit reruns.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import uuid
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 import streamlit as st
 
-API_URL = os.environ.get("API_URL", "http://api:8000")
+API_URL = os.environ.get("API_URL", "http://api:8000").rstrip("/")
+ENVIRONMENT = os.environ.get("ENVIRONMENT", "development")
 API_PREFIX = "/api/v1"
-TIMEOUT_S = 30.0
+TIMEOUT_S = httpx.Timeout(30.0, connect=5.0)
+AUTH_TIMEOUT_S = httpx.Timeout(10.0, connect=5.0)
 
 _CLIENT_KEY = "_http_client"
 _TOKEN_KEY = "access_token"
 _USER_KEY = "user"
 _DEMO_KEY = "demo_mode"
 
-# Shared account for the public demo. Its
-# credentials are deliberately not secret — it can do nothing a self-registered
-# account couldn't, and the UI runs demo sessions read-only on top.
+# Public walk-up credentials require an administrator-provisioned viewer.
+# Both the backend and this client refuse an elevated demo identity.
 DEMO_EMAIL = os.environ.get("DEMO_EMAIL", "demo@resolveai-demo.com")
 DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD", "demo-resolveai-2026")
 
@@ -64,6 +68,8 @@ def _http() -> httpx.Client:
     every interaction, so anything that must outlive a rerun — here, the
     refresh-cookie jar — has to live in session_state, not module globals."""
     if _CLIENT_KEY not in st.session_state:
+        if ENVIRONMENT != "development" and httpx.URL(API_URL).scheme != "https":
+            raise ApiError(0, "Server configuration requires an HTTPS API_URL outside development.")
         st.session_state[_CLIENT_KEY] = httpx.Client(
             base_url=API_URL + API_PREFIX, timeout=TIMEOUT_S
         )
@@ -106,24 +112,42 @@ def _detail(resp: httpx.Response) -> str:
     of dict syntax.
     """
     try:
-        detail = resp.json().get("detail", resp.text)
+        payload = resp.json()
     except ValueError:
         return resp.text or f"HTTP {resp.status_code}"
+    detail = payload.get("detail", resp.text) if isinstance(payload, dict) else resp.text
     if isinstance(detail, list):
         return _humanize_validation(detail)
     return str(detail)
 
 
+def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
+    """Translate transport failures without echoing URLs or credentials into the UI."""
+    try:
+        return _http().request(method, path, **kwargs)
+    except httpx.HTTPError as exc:
+        raise ApiError(0, "API unavailable or timed out. Please try again.") from exc
+
+
+def _access_token(resp: httpx.Response) -> str:
+    try:
+        token = resp.json()["access_token"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ApiError(502, "Authentication returned an invalid response.") from exc
+    if not isinstance(token, str) or not token:
+        raise ApiError(502, "Authentication returned an invalid response.")
+    return token
+
+
 def _try_refresh() -> bool:
     """Trade the refresh cookie for a new access token. The jar sends the
     cookie and absorbs the rotated one automatically."""
-    try:
-        resp = _http().post("/auth/refresh")
-    except httpx.HTTPError:
+    resp = _send("POST", "/auth/refresh", timeout=AUTH_TIMEOUT_S)
+    if resp.status_code == 401:
         return False
     if resp.status_code != 200:
-        return False
-    st.session_state[_TOKEN_KEY] = resp.json()["access_token"]
+        raise ApiError(resp.status_code, _detail(resp))
+    st.session_state[_TOKEN_KEY] = _access_token(resp)
     return True
 
 
@@ -133,19 +157,45 @@ def _request(method: str, path: str, *, _retried: bool = False, **kwargs: Any) -
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    try:
-        resp = _http().request(method, path, headers=headers, **kwargs)
-    except httpx.HTTPError as exc:
-        raise ApiError(0, f"API unreachable: {exc}") from exc
+    resp = _send(method, path, headers=headers, **kwargs)
 
     if resp.status_code == 401 and token and not _retried:
         if _try_refresh():
-            return _request(method, path, _retried=True, **kwargs)
+            return _request(method, path, _retried=True, headers=headers, **kwargs)
         clear_session()  # refresh dead too — force a clean re-login
 
     if resp.status_code >= 400:
         raise ApiError(resp.status_code, _detail(resp))
     return resp
+
+
+def _job_request(path: str, payload: dict | None = None) -> dict:
+    """Retain a request key after an uncertain transport result, across reruns."""
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    pending = st.session_state.setdefault("pending_job_requests", {})
+    identity = f"{path}:{digest}"
+    if identity not in pending:
+        if len(pending) >= 128:
+            raise ApiError(
+                0,
+                "Too many uncertain requests; check prior submissions before signing out and trying again.",
+            )
+        pending[identity] = str(uuid.uuid4())
+    try:
+        result = _request(
+            "POST",
+            path,
+            json=payload,
+            headers={"Idempotency-Key": pending[identity]},
+        ).json()
+    except ApiError as exc:
+        # A rejected request has no uncertain intent to retain. Network and
+        # server errors can follow a commit, so their key survives a rerun.
+        if 400 <= exc.status_code < 500:
+            pending.pop(identity, None)
+        raise
+    pending.pop(identity, None)
+    return result
 
 
 # ── auth & session ────────────────────────────────────────────────────────────
@@ -162,8 +212,18 @@ def current_user() -> dict | None:
 def clear_session() -> None:
     # "tour_step" belongs to tour.py — popped here so a demo logout fully
     # resets the guided tour (importing tour would be circular).
-    for key in (_TOKEN_KEY, _USER_KEY, _DEMO_KEY, "tour_step"):
+    for key in (
+        _TOKEN_KEY,
+        _USER_KEY,
+        _DEMO_KEY,
+        "tour_step",
+        "review_draft_snapshot",
+        "pending_job_requests",
+    ):
         st.session_state.pop(key, None)
+    client = st.session_state.pop(_CLIENT_KEY, None)
+    if client is not None:
+        client.close()
 
 
 def is_demo() -> bool:
@@ -171,35 +231,63 @@ def is_demo() -> bool:
 
 
 def start_demo() -> None:
-    """Sign in as the shared demo account, creating it on first use.
-
-    Self-healing on a fresh database: login 401 → register → proceed. Anyone
-    could do the same through the open register endpoint, so this adds no new
-    surface — it just removes the form for people who only want to look.
-    """
+    """Use an existing viewer account; provisioning is an administrative task."""
+    clear_session()
     try:
         login(DEMO_EMAIL, DEMO_PASSWORD)
-    except ApiError as exc:
-        if exc.status_code != 401:
-            raise
-        register(DEMO_EMAIL, "Demo Viewer", DEMO_PASSWORD)
-        login(DEMO_EMAIL, DEMO_PASSWORD)
+        if (current_user() or {}).get("role") != "viewer":
+            raise ApiError(403, "Demo account must have viewer access; contact an administrator")
+    except ApiError:
+        clear_session()
+        raise
     st.session_state[_DEMO_KEY] = True
 
 
+def auth_capabilities() -> dict:
+    return _request("GET", "/auth/capabilities").json()
+
+
 def login(email: str, password: str) -> None:
-    resp = _http().post("/auth/login", json={"email": email, "password": password})
-    if resp.status_code != 200:
-        raise ApiError(resp.status_code, _detail(resp))
-    st.session_state[_TOKEN_KEY] = resp.json()["access_token"]
-    st.session_state[_USER_KEY] = me()
+    clear_session()
+    try:
+        resp = _send(
+            "POST",
+            "/auth/login",
+            json={"email": email, "password": password},
+            timeout=AUTH_TIMEOUT_S,
+        )
+        if resp.status_code != 200:
+            raise ApiError(resp.status_code, _detail(resp))
+        token = _access_token(resp)
+        profile = _send(
+            "GET",
+            "/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=AUTH_TIMEOUT_S,
+        )
+        if profile.status_code != 200:
+            raise ApiError(profile.status_code, _detail(profile))
+        try:
+            user = profile.json()
+        except ValueError as exc:
+            raise ApiError(502, "Authentication returned an invalid profile.") from exc
+        if not isinstance(user, dict):
+            raise ApiError(502, "Authentication returned an invalid profile.")
+    except ApiError:
+        clear_session()
+        raise
+    # Publish authentication only once both token and profile were obtained.
+    st.session_state[_TOKEN_KEY] = token
+    st.session_state[_USER_KEY] = user
 
 
 def register(email: str, full_name: str, password: str) -> None:
     """Create an account. Does NOT sign in — the user logs in explicitly afterward."""
-    resp = _http().post(
+    resp = _send(
+        "POST",
         "/auth/register",
         json={"email": email, "full_name": full_name, "password": password},
+        timeout=AUTH_TIMEOUT_S,
     )
     if resp.status_code != 201:
         raise ApiError(resp.status_code, _detail(resp))
@@ -242,7 +330,7 @@ def get_complaint(complaint_id: str) -> dict:
 
 
 def submit_complaint(payload: dict) -> dict:
-    return _request("POST", "/complaints/", json=payload).json()
+    return _job_request("/complaints/", payload)
 
 
 @st.cache_data(ttl=CACHE_TTL_REFERENCE_S, max_entries=256, show_spinner=False)
@@ -321,7 +409,7 @@ def companies_risk(limit: int = 10) -> dict:
 
 
 def generate_resolution(complaint_id: str) -> dict:
-    return _request("POST", f"/resolutions/{complaint_id}/generate").json()
+    return _job_request(f"/resolutions/{complaint_id}/generate")
 
 
 def get_resolution(complaint_id: str) -> dict:
@@ -332,13 +420,27 @@ def list_revisions(complaint_id: str) -> list[dict]:
     return _request("GET", f"/resolutions/{complaint_id}/revisions").json()
 
 
-def approve_resolution(complaint_id: str) -> dict:
-    return _request("POST", f"/resolutions/{complaint_id}/approve").json()
-
-
-def reject_resolution(complaint_id: str, feedback: str) -> dict:
+def approve_resolution(
+    complaint_id: str, *, resolution_id: str, expected_case_version: int
+) -> dict:
     return _request(
-        "POST", f"/resolutions/{complaint_id}/reject", json={"feedback": feedback}
+        "POST",
+        f"/resolutions/{complaint_id}/approve",
+        json={"resolution_id": resolution_id, "expected_case_version": expected_case_version},
+    ).json()
+
+
+def reject_resolution(
+    complaint_id: str, feedback: str, *, resolution_id: str, expected_case_version: int
+) -> dict:
+    return _request(
+        "POST",
+        f"/resolutions/{complaint_id}/reject",
+        json={
+            "feedback": feedback,
+            "resolution_id": resolution_id,
+            "expected_case_version": expected_case_version,
+        },
     ).json()
 
 
@@ -355,3 +457,18 @@ def enqueue_classification(limit: int = 50) -> dict:
 
 def enqueue_resolution_batch(limit: int = 50) -> dict:
     return _request("POST", "/workspace/enqueue/resolution", params={"limit": limit}).json()
+
+
+def failed_jobs(limit: int = 20) -> dict:
+    return _request("GET", "/jobs/", params={"status": "failed", "limit": limit}).json()
+
+
+def retry_job(job_id: str, *, expected_attempts: int, expected_retry_generation: int) -> dict:
+    return _request(
+        "POST",
+        f"/jobs/{job_id}/retry",
+        json={
+            "expected_attempts": expected_attempts,
+            "expected_retry_generation": expected_retry_generation,
+        },
+    ).json()

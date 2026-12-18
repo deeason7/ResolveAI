@@ -1,21 +1,6 @@
-"""The Space image's forwarded-header trust setting.
-
-These pin a deployment constant that no unit test would otherwise reach, and
-one specific way of getting it wrong.
-
-uvicorn wraps ``ProxyHeadersMiddleware`` unconditionally (``proxy_headers``
-defaults to True) but only consumes ``X-Forwarded-For`` when the immediate peer
-is trusted, and ``forwarded_allow_ips`` defaults to ``127.0.0.1`` alone. HF's
-ingress is not localhost, so without ``FORWARDED_ALLOW_IPS`` every caller
-collapses into a single identity -- the rate limiter keys on the proxy and the
-audit log records it too.
-
-The value has to stay a network, not ``*``: uvicorn's
-``get_trusted_client_address`` walks the forwarded chain in reverse and returns
-the first untrusted hop, but ``always_trust`` (which is what ``*`` sets)
-short-circuits to ``hosts[0]`` -- the end the client controls. ``*`` therefore
-lets any caller choose their own rate-limit bucket, which is the opposite of
-what setting this is for.
+"""The Space gateway accepts identity from the hosting ingress only.
+Uvicorn receives one address from nginx on loopback. Both trust boundaries
+must remain narrow to preserve audit and rate-limit identity.
 """
 
 import ipaddress
@@ -49,9 +34,8 @@ def test_forwarded_allow_ips_is_not_wildcard(forwarded_allow_ips: str) -> None:
 
 
 def test_forwarded_allow_ips_is_a_private_network(forwarded_allow_ips: str) -> None:
-    """Only HF's own infrastructure can reach the container, and it is RFC1918.
-
-    Trusting a public range would mean trusting a hop we do not operate.
-    """
-    network = ipaddress.ip_network(forwarded_allow_ips)
-    assert network.is_private, f"{forwarded_allow_ips} is not a private network"
+    assert ipaddress.ip_network(forwarded_allow_ips) == ipaddress.ip_network("127.0.0.1/32")
+    gateway = (DOCKERFILE.parent / "hosting/nginx.conf").read_text()
+    assert re.findall(r"set_real_ip_from\s+([^;]+);", gateway) == ["10.0.0.0/8"]
+    assert "real_ip_recursive on;" in gateway
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in gateway
