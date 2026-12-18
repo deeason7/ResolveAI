@@ -14,18 +14,13 @@ from app.database import AsyncSessionLocal
 from app.models.complaint import ClassificationState, Complaint, ComplaintStatus
 from app.models.job import Job, JobKind, JobStatus
 from app.services.case_transitions import advance_case, lock_case
+from app.services.classification_triage import compute_priority_score
 from app.services.classifier import Classifier
 from app.services.jobs import complete_job, enqueue_job, fail_job, lock_owned_job, supersede_job
 from app.services.llmops_tracker import LLMOpsTracker
 from app.workers.durable import DurableWorker
 
 logger = logging.getLogger(__name__)
-_SENTIMENT_WEIGHT = {"neutral": 0.0, "negative": 0.5, "extreme_negative": 1.0}
-
-
-def compute_priority_score(urgency: int, sentiment: str) -> float:
-    raw = 0.7 * (urgency - 1) / 4 + 0.3 * _SENTIMENT_WEIGHT.get(sentiment, 0.5)
-    return round(max(0.0, min(1.0, raw)), 4)
 
 
 def is_high_priority(urgency: int, sentiment: str) -> bool:

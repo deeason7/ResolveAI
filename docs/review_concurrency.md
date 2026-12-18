@@ -10,8 +10,8 @@ invalidates that revision for approval, even if generation later fails.
 `case_version` advances when successful classification, generation, review or a
 saved draft changes the case. Failed attempts preserve the job's expected version
 so a bounded retry can recover without inventing new input. `input_revision`
-advances when a new classification is accepted; future narrative/manual-label
-edits must advance it too. Approval changes state without changing inputs. Draft
+advances when a new classification or staff label is accepted. Manual response
+saves and approvals change the case version while keeping the input revision. Draft
 version numbers count saved responses, allocated while holding the case lock and
 protected by a unique constraint.
 
@@ -33,11 +33,21 @@ attempts, staff retries and the migration boundary.
 
 The UI retains the entire displayed saved draft and its case version across
 reruns. An explicit reload replaces that snapshot. Buttons send its identity;
-a 409 does not silently fetch a different draft and resubmit approval. The draft
-text is read-only and downloadable. Saved human edits are a separate workflow.
+a 409 asks the reviewer to reload before trying again.
 
-New approvals use `response_approved`, meaning response text was approved, with
-no delivery or customer outcome asserted. Legacy `resolved` cases remain
+The [staff API](api_reference.md) supports additional steps beyond the
+current dashboard. Save a manual revision with its reason and base version.
+Read the exact saved text before confirming manual review. Request export
+against the approved ID and current case version. The API checks the approval
+hash and records the export before returning the saved UTF-8 bytes.
+Record simulated delivery and closure separately with reasons and an explicit
+outcome. Refresh the case version after each change.
+
+The same staff account can author and approve a response. The audit records the
+actual actor for each action.
+
+New approvals use `response_approved`. Simulated delivery and closure have their
+own fields and audit events. Legacy `resolved` cases remain
 unchanged and marked as legacy approval/outcome unknown. Migration assigns a
 version baseline of 1 and marks existing drafts `legacy_provenance=true`; it does
 not reconstruct historical input provenance or fabricate review events.
@@ -46,7 +56,9 @@ not reconstruct historical input provenance or fabricate review events.
 
 This is a coordinated application/worker/client change. Prepare a complete
 backup and verified recovery target. Stop old writers and consumers before
-applying migration `e6b4a9d2c705`, then start matching API, workers and frontend.
+applying migrations through `d3b7c2e4a891`, then start the matching API, workers
+and frontend. The migrations leave authorship and outcome fields empty for prior
+rows and protect recorded authorship and outcomes from downgrade.
 Do not mix old writers with the new version protocol: they do not advance case
 versions. Existing clients must reload; missing review identities fail closed.
 No shared database migration or deployment is performed by the local test suite.

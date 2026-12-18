@@ -44,7 +44,7 @@ async def backup_engine(tmp_path):
 
 async def seed_rows(engine):
     from app.models.audit_log import AuditLog
-    from app.models.complaint import ClassificationState, Complaint, ComplaintStatus
+    from app.models.complaint import CaseOutcome, ClassificationState, Complaint, ComplaintStatus
     from app.models.complaint_label import ComplaintLabel
     from app.models.job import Job, JobKind, JobStatus
     from app.models.llm_log import LLMLog
@@ -64,7 +64,7 @@ async def seed_rows(engine):
             cfpb_complaint_id="synthetic-001",
             narrative="Synthetic duplicate charge.",
             status=ComplaintStatus.response_approved,
-            case_version=2,
+            case_version=4,
             sentiment="negative",
             urgency=5,
             classification_outcome=ClassificationState.unavailable,
@@ -77,6 +77,9 @@ async def seed_rows(engine):
             classification_was_fallback=False,
             company="Example Bank",
             date_received=datetime(2026, 1, 2),
+            response_delivered_at=datetime(2026, 1, 4),
+            closed_at=datetime(2026, 1, 5),
+            outcome=CaseOutcome.unknown,
         )
         live = Complaint(
             narrative="Synthetic live submission.",
@@ -91,8 +94,9 @@ async def seed_rows(engine):
             complaint_id=historic.id,
             version=1,
             draft_text="Exact reviewed text — preserved.",
-            guardrail_status=GuardrailStatus.passed,
-            guardrail_violations=[],
+            author_id=user.id,
+            author_reason="Staff drafted a response from the available records.",
+            guardrail_status=GuardrailStatus.pending,
         )
         session.add(reviewed)
         await session.flush()
@@ -214,6 +218,11 @@ async def test_default_export_contains_complete_state(backup_engine, tmp_path):
     assert manifest["row_counts"]["complaints"] == 2
     assert manifest["row_counts"]["review_events"] == 1
     assert manifest["row_counts"]["jobs"] == 2
+    saved_drafts = list(backup_state._verified_rows(archive, manifest["tables"]["resolutions"]))
+    assert (
+        saved_drafts[0]["author_reason"] == "Staff drafted a response from the available records."
+    )
+    assert saved_drafts[0]["author_id"] is not None
     assert set(manifest["tables"]) == set(SQLModel.metadata.tables)
     assert manifest["alembic_revision"] == "test-schema-v1"
     assert archive.stat().st_mode & 0o777 == 0o700

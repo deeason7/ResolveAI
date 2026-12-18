@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starting ResolveAI</title>
+<style>
+body{margin:15vh auto;padding:1.5rem;max-width:32rem;font:1.1rem/1.6 system-ui;color:#173047}
+h1{letter-spacing:-.04em;margin:0}a{color:#075985}
+</style>
+<h1>ResolveAI</h1>
+<p role="status">Starting the dashboard. It will open automatically when ready.</p>
+<a href="/">Try again</a>
+<script>
+(async () => {
+  const until = performance.now() + 90000;
+  while (performance.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    try {
+      const response = await fetch("/", {
+        method: "HEAD", cache: "no-store", credentials: "omit",
+        redirect: "error", signal: AbortSignal.timeout(4000)
+      });
+      if (response.ok) {
+        location.replace("/");
+        return;
+      }
+    } catch {}
+  }
+  document.querySelector("[role=status]").textContent =
+    "The dashboard is taking longer than expected. Please try again in a moment.";
+})();
+</script>
+</html>

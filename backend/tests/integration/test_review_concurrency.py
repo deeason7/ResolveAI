@@ -286,10 +286,10 @@ async def test_downgrade_refuses_to_erase_review_history(postgres_database, pg_s
             json={"resolution_id": str(draft.id), "expected_case_version": 1},
         )
         assert response.status_code == 200
+    async with pg_sessionmaker() as session:
+        revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
     with pytest.raises(pytest.fail.Exception, match="Refusing to remove review history"):
         await postgres_database.downgrade("c4a8e2d9f601")
     async with pg_sessionmaker() as session:
         assert len((await session.exec(select(ReviewEvent))).all()) == 1
-        assert (
-            await session.scalar(text("SELECT version_num FROM alembic_version")) == "f7c5b0e3d816"
-        )
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == revision

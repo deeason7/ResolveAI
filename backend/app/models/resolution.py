@@ -25,14 +25,23 @@ class Resolution(SQLModel, table=True):
     __table_args__ = (
         UniqueConstraint("complaint_id", "version", name="uq_resolution_complaint_version"),
         CheckConstraint("input_revision >= 1", name="ck_resolution_input_revision"),
+        CheckConstraint(
+            "(author_id IS NULL AND author_reason IS NULL) OR "
+            "(author_id IS NOT NULL AND author_reason IS NOT NULL AND "
+            "length(trim(author_reason)) > 0 AND guardrail_status = 'pending' "
+            "AND NOT legacy_provenance)",
+            name="ck_resolution_manual_authorship",
+        ),
     )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     complaint_id: uuid.UUID = Field(foreign_key="complaints.id", index=True)
 
-    version: int = Field(default=1)  # increments on re-generation
+    version: int = Field(default=1)  # increments on each saved revision
     input_revision: int = Field(default=1, sa_column_kwargs={"server_default": "1"})
     legacy_provenance: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    author_id: uuid.UUID | None = Field(default=None, foreign_key="users.id")
+    author_reason: str | None = Field(default=None, max_length=500)
     draft_text: str
     # EnumString: same enum-as-VARCHAR mapping as Complaint.status / User.role —
     # stores the value, round-trips back as the enum (no isinstance() guards).

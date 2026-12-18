@@ -20,6 +20,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.models.complaint import Complaint
 from app.models.job import Job, JobKind, JobStatus
 from app.services.case_transitions import TERMINAL_STATUSES, lock_case
+from app.services.job_wake import wake_after_commit
 
 ACTIVE_STATUSES = (JobStatus.queued, JobStatus.running)
 _ADMISSION_LOCK = 714_077_001
@@ -112,6 +113,7 @@ async def enqueue_job(
     statement = insert(Job).values(**job.model_dump()).on_conflict_do_nothing().returning(Job.id)
     inserted_id = (await session.exec(statement)).scalar_one_or_none()
     if inserted_id is not None:
+        wake_after_commit(session)
         return await session.get(Job, inserted_id)
     matches = (
         await session.exec(
@@ -195,6 +197,25 @@ async def claim_job(
         await session.flush()
         return job
     return None
+
+
+async def next_job_delay(session: AsyncSession) -> float | None:
+    """Return seconds until a queued retry or an abandoned lease needs a claim."""
+    queued = (
+        select(func.min(Job.next_attempt_at))
+        .where(Job.status == JobStatus.queued)
+        .scalar_subquery()
+    )
+    running = (
+        select(func.min(Job.lease_expires_at))
+        .where(Job.status == JobStatus.running)
+        .scalar_subquery()
+    )
+    now, next_attempt, next_expiry = (
+        await session.exec(select(_database_clock(session), queued, running))
+    ).one()
+    deadlines = [value for value in (next_attempt, next_expiry) if value is not None]
+    return max(0.0, (min(deadlines) - now).total_seconds()) if deadlines else None
 
 
 async def lock_owned_job(
@@ -326,6 +347,7 @@ async def retry_job(
     job.last_error_code = None
     _clear_lease(job)
     await session.flush()
+    wake_after_commit(session)
     return job
 
 
@@ -365,4 +387,5 @@ async def request_index_repair(
     job.last_error_code = "index_repair_requested"
     _clear_lease(job)
     await session.flush()
+    wake_after_commit(session)
     return job

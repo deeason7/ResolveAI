@@ -1,17 +1,31 @@
 # Running tests
 
-Run commands from `backend/` with the development dependencies installed.
+Run these commands from `backend/` with uv 0.13.7 and Python 3.11 available.
 
 ```sh
-python -m pytest tests/ -q
-python -m ruff check . ../frontend ../scripts
-python -m ruff format --check . ../frontend ../scripts
+uv sync --locked --extra dev --python 3.11
+uv run --no-sync pytest tests/ -q
+uv run --no-sync ruff check . ../frontend ../scripts
+uv run --no-sync ruff format --check . ../frontend ../scripts
 ```
 
 The default suite uses a temporary SQLite file with foreign keys enabled and
 in-process service fakes. PostgreSQL tests are skipped unless `--run-postgres`
 is supplied. No database service is needed for the default run. SQLite and mocks
 do not establish PostgreSQL migration or transaction behavior.
+
+When dependency inputs change, run these commands from the repository root and
+review the resulting lockfile diffs with the input changes.
+
+```sh
+uv lock --project backend --python 3.11
+uv pip compile --quiet --universal --python-version 3.11 --generate-hashes \
+  --no-annotate --no-header --output-file frontend/requirements.txt frontend/requirements.in
+```
+
+The API and Space use `backend/uv.lock`. The Dashboard uses the generated,
+hash-checked `frontend/requirements.txt` in Docker and Streamlit Community Cloud.
+[Streamlit dependency discovery](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies)
 
 ## Disposable PostgreSQL
 
@@ -33,7 +47,7 @@ Wait for `pg_isready` to report that it is accepting connections, then run:
 ```sh
 TEST_DATABASE_URL='postgresql+asyncpg://resolveai_test:test-only-password@127.0.0.1:55432/resolveai_test_local' \
 TEST_DATABASE_ALLOW_RESET=yes \
-python -m pytest tests/integration/ --run-postgres -m postgres -q
+uv run --no-sync pytest tests/integration/ --run-postgres -m postgres -q
 ```
 
 Every integration test **drops and recreates the entire public schema** in its
@@ -80,11 +94,48 @@ docker stop resolveai-test-postgres
 CI runs integration tests as a separate job in the reusable workflow.
 Local success does not establish hosted CI success or branch-protection settings.
 
+## Dashboard startup
+
+From the repository root, run the same Streamlit entry tests as CI using
+the locked dashboard dependencies. The tests mount separately from the image.
+
+```sh
+docker build -t resolveai-entry-test frontend
+docker run --rm --network none -v "$PWD/frontend/tests:/app/tests:ro" resolveai-entry-test python -m unittest discover -s tests -v
+```
+
+Streamlit AppTest checks viewer sign-in and refusal of an elevated demo
+identity, including when the incumbent API lacks access settings. Browser
+rendering and provider wake-up need separate checks.
+
 ## Deployment verification
 
-The reusable [CI workflow](../.github/workflows/ci.yml) covers lint, tests and
-Compose builds for `api` and `frontend`. Rehearse the root Space `Dockerfile`
-separately for a managed release.
+The reusable [CI workflow](../.github/workflows/ci.yml) covers lint, unit and
+PostgreSQL tests, Compose builds for `api` and `frontend`, and the root Space
+image build. The Space job checks the packaged revision and starts the real
+supervisor on an internal Docker network with disposable PostgreSQL and Redis.
+
+From the repository root with a clean checkout and current `origin/main`:
+
+```sh
+docker build --build-arg BUILD_REVISION="$(git rev-parse HEAD)" -t resolveai-space:ci .
+bash scripts/check_space_runtime.sh resolveai-space:ci origin/main
+```
+
+The gateway checks cover the root HTML, Streamlit health, WebSocket upgrade,
+API routing and rejection of a root POST. Verify a real browser separately
+using the [cold-start procedure](deployment-free.md#cold-starts-and-stalled-jobs).
+
+The main client registers a synthetic viewer. Both client modules exercise
+demo access, denied complaint submission, profile lookup, refresh and local
+sign-out. The candidate signs back in after each store has been stopped and
+restarted. During each outage liveness must stay up and readiness must report
+the affected dependency. Supervisor must replace a terminated worker.
+
+This check runs HTTP in development mode with Streamlit session state stubbed.
+It does not verify production HTTPS cookies, a real hosting network, browser
+rendering or recovery of an in-flight job. Use the actual incumbent client
+revision as the second argument when the dashboard differs from main.
 
 Use [managed end-to-end checks](deployment-free.md#5-verify-end-to-end) or
 [VM session checks](deployment.md#verify-session-transport-before-release)
@@ -104,5 +155,6 @@ model, schema and backup checks; a dependency install must not implicitly change
 that contract. The newer FastAPI router representation also bypassed SlowAPI's
 default-limit discovery; the refresh outage regression test caught that failure.
 
-These focused compatibility pins do not lock the full deployment dependency graph.
-A clean resolved installation and full lockfiles remain separate verification work.
+The compatibility pins are part of the committed backend lock. Verify lock
+freshness from the repository root with `uv lock --check --project backend`.
+The dashboard lock has its own hash-checked regeneration step above.
