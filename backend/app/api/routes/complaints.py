@@ -5,6 +5,7 @@ Complaint endpoints:
   GET    /complaints/queue        — priority-sorted triage queue
   GET    /complaints/{id}         — fetch one
   GET    /complaints/{id}/similar — top-K nearest narratives (vector search)
+  PATCH  /complaints/{id}/classification — save staff triage
   POST   /complaints/             — user submits a new complaint
   POST   /complaints/bulk-import  — admin-only CSV ingest (server-side path)
 
@@ -22,7 +23,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -41,9 +42,11 @@ from app.schemas.complaint import (
     ComplaintPublic,
     ComplaintQueueItem,
     ComplaintQueueResponse,
+    ManualClassificationRequest,
     SimilarComplaintItem,
     SimilarComplaintsResponse,
 )
+from app.services.classification_triage import save_manual_classification
 from app.services.data_ingestion import ingest_cfpb_csv
 from app.services.embedder import embed_text
 from app.services.job_requests import admit, fingerprint, replay, request_identity
@@ -97,8 +100,7 @@ async def list_complaints(
     )
 
 
-# Statuses a reviewer can act on. pending rows have no classification yet and
-# resolved rows are done — neither belongs in a "needs attention" queue.
+# The queue handles pending cases separately using their classification outcome.
 ACTIONABLE_STATUSES = (
     ComplaintStatus.classified,
     ComplaintStatus.escalated,
@@ -144,7 +146,27 @@ async def triage_queue(
     if status_ is not None:
         conditions.append(Complaint.status == status_)
     else:
-        conditions.append(Complaint.status.in_(ACTIONABLE_STATUSES))
+        pending_outcome = (
+            ClassificationState.pending
+            if classification_outcome == ClassificationState.pending
+            else ClassificationState.unavailable
+        )
+        actionable = [
+            Complaint.status.in_(ACTIONABLE_STATUSES),
+            and_(
+                Complaint.status == ComplaintStatus.pending,
+                Complaint.classification_outcome == pending_outcome,
+            ),
+        ]
+        if classification_outcome is None:
+            actionable.append(
+                and_(
+                    Complaint.status == ComplaintStatus.response_approved,
+                    Complaint.closed_at.is_(None),
+                    Complaint.legacy_approval_outcome_unknown.is_(False),
+                )
+            )
+        conditions.append(or_(*actionable))
     if sentiment is not None:
         conditions.append(Complaint.sentiment == sentiment)
     if urgency_min is not None:
@@ -217,6 +239,19 @@ async def get_complaint(
     complaint = await session.get(Complaint, complaint_id)
     if complaint is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found")
+    return ComplaintPublic.model_validate(complaint)
+
+
+@router.patch("/{complaint_id}/classification", response_model=ComplaintPublic)
+async def classify_manually(
+    complaint_id: uuid.UUID,
+    body: ManualClassificationRequest,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_writer),
+) -> ComplaintPublic:
+    """Persist analyst triage for an exact case version."""
+    complaint = await save_manual_classification(session, complaint_id, current_user.id, body)
+    await session.commit()
     return ComplaintPublic.model_validate(complaint)
 
 

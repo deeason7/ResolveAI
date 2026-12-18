@@ -27,6 +27,7 @@ os.environ.update(
     REDIS_URL="redis://127.0.0.1:1/1",
     NEO4J_URI="bolt://127.0.0.1:1",
     NEO4J_PASSWORD="test",
+    GRAPH_MODE="incremental",
     QDRANT_URL="",
     QDRANT_HOST="127.0.0.1",
     QDRANT_PORT="1",
@@ -40,6 +41,7 @@ os.environ.update(
     PUBLIC_REGISTRATION_ENABLED="true",
     DEMO_EMAIL="demo@resolveai-demo.com",
 )
+os.environ.pop("JOB_WAKE_FILE", None)
 
 import fakeredis
 import fakeredis.aioredis

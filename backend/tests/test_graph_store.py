@@ -327,3 +327,38 @@ class TestFuzzyMatch:
         m = seed_graph.build_response_to_pattern(patterns)
         assert m["Untimely response"] == "untimely"
         assert m["Closed with monetary relief"] == "monetary_relief"
+
+
+class TestSnapshotBoundary:
+    @pytest.mark.parametrize(
+        ("mode", "reset", "replace"),
+        [("snapshot", True, False), ("incremental", False, True)],
+    )
+    async def test_incompatible_flags_stop_before_access(self, monkeypatch, mode, reset, replace):
+        monkeypatch.setattr(seed_graph.settings, "graph_mode", mode)
+        with pytest.raises(ValueError, match="incompatible"):
+            await seed_graph.seed(1, reset, replace)
+
+    @pytest.mark.parametrize(
+        ("replace", "nodes", "owned", "markers", "generations"),
+        [(False, 1, 0, 0, 0), (True, 0, 0, 0, 0), (True, 3, 2, 1, 1), (True, 3, 3, 1, 2)],
+    )
+    async def test_refuses_mixed_or_unowned_targets(
+        self, replace, nodes, owned, markers, generations
+    ):
+        tx = AsyncMock()
+        tx.run.return_value.single.return_value = {
+            "nodes": nodes,
+            "owned": owned,
+            "markers": markers,
+            "generations": generations,
+        }
+        with pytest.raises(ValueError):
+            await seed_graph._prepare_snapshot(tx, replace)
+        assert tx.run.await_count == 1
+        assert "DELETE" not in tx.run.await_args.args[0]
+
+    async def test_direct_snapshot_replay_skips_driver(self, monkeypatch, store, driver):
+        monkeypatch.setattr(seed_graph.settings, "graph_mode", "snapshot")
+        await store.upsert_complaint_entities("case", "A", "Card", "Fees")
+        driver.execute_query.assert_not_called()

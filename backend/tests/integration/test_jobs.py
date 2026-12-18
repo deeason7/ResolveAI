@@ -1,6 +1,7 @@
 """Durable intent, independent claims, fencing and admission on PostgreSQL."""
 
 import asyncio
+import uuid
 from datetime import datetime
 
 import pytest
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.config import settings
 from app.models.complaint import Complaint, ComplaintStatus
 from app.models.job import Job, JobKind, JobStatus
 from app.models.resolution import Resolution
@@ -22,6 +24,7 @@ from app.services.jobs import (
     fail_job,
     heartbeat_job,
     lock_owned_job,
+    next_job_delay,
     reserve_capacity,
     retry_job,
 )
@@ -56,6 +59,33 @@ async def test_uncommitted_intake_is_invisible_and_rollback_removes_job(pg_sessi
         await writer.rollback()
         assert await reader.get(Job, job_id) is None
         assert await reader.get(Complaint, case_id) is None
+
+
+async def test_hosted_wake_follows_commit_and_reports_reclaim_deadline(
+    pg_sessionmaker, tmp_path, monkeypatch
+):
+    marker = tmp_path / "jobs.pending"
+    monkeypatch.setattr(settings, "job_wake_file", marker)
+    async with pg_sessionmaker() as writer, pg_sessionmaker() as reader:
+        case = Complaint(narrative="Synthetic hosted job")
+        writer.add(case)
+        job = await enqueue_job(writer, case, JobKind.classification)
+        assert not marker.exists()
+        assert await next_job_delay(reader) is None
+
+        await writer.commit()
+        assert marker.exists()
+        assert await next_job_delay(reader) == 0.0
+        first = await claim_job(reader, JobKind.classification)
+        assert first.id == job.id
+        assert 0 < await next_job_delay(reader) <= 120
+
+        first.lease_expires_at = datetime(2000, 1, 1)
+        await reader.commit()
+        assert await next_job_delay(writer) == 0.0
+        replacement = await claim_job(writer, JobKind.classification)
+        assert replacement.id == first.id
+        assert replacement.lease_token != first.lease_token
 
 
 @pytest.mark.parametrize("count", [1, 2])
@@ -293,23 +323,28 @@ async def test_additive_upgrade_preserves_cases_without_fabricating_legacy_jobs(
     sessions = async_sessionmaker(
         postgres_database.engine, class_=AsyncSession, expire_on_commit=False
     )
-    async with sessions() as session:
-        case = Complaint(narrative="Legacy pending work", case_version=3, input_revision=2)
-        session.add(case)
-        await session.commit()
+    case_id = uuid.uuid4()
+    async with postgres_database.engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO complaints (id, narrative, case_version, input_revision, created_at, updated_at)"
+                " VALUES (:id, 'Legacy pending work', 3, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            ),
+            {"id": case_id},
+        )
     await postgres_database.upgrade()
     async with sessions() as reader:
-        restored = await reader.get(Complaint, case.id)
+        restored = await reader.get(Complaint, case_id)
         assert (restored.case_version, restored.input_revision) == (3, 2)
         assert (await reader.exec(select(Job))).all() == []
 
 
 async def test_downgrade_refuses_to_erase_job_history(postgres_database, pg_sessionmaker):
     _, job = await seed(pg_sessionmaker)
+    async with pg_sessionmaker() as session:
+        revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
     with pytest.raises(pytest.fail.Exception, match="Refusing to remove durable job history"):
         await postgres_database.downgrade("e6b4a9d2c705")
     async with pg_sessionmaker() as session:
         assert await session.get(Job, job.id) is not None
-        assert (
-            await session.scalar(text("SELECT version_num FROM alembic_version")) == "f7c5b0e3d816"
-        )
+        assert await session.scalar(text("SELECT version_num FROM alembic_version")) == revision

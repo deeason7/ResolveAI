@@ -35,6 +35,7 @@ class CompanyProfile(BaseModel):
     """Aggregated risk view of a single company."""
 
     name: str
+    snapshot_at: str | None = None
     total_complaints: int = 0
     risk_score: float | None = None
     violations: list[str] = Field(

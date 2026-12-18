@@ -72,6 +72,7 @@ class GraphStore:
             WITH c, violations, p, h ORDER BY h.count DESC
             RETURN c.name AS name,
                    c.total_complaints AS total_complaints,
+                   c.resolveai_snapshot AS snapshot_at,
                    c.risk_score AS risk_score,
                    violations AS violations,
                    collect(
@@ -86,6 +87,7 @@ class GraphStore:
         row = rows[0]
         return CompanyProfile(
             name=row["name"],
+            snapshot_at=row.get("snapshot_at"),
             total_complaints=row.get("total_complaints") or 0,
             risk_score=row.get("risk_score"),
             violations=row.get("violations") or [],
@@ -206,6 +208,8 @@ class GraphStore:
         query. Existing aggregate baselines are preserved. Taxonomy corrections
         still require rebuilding aggregates from canonical complaint data.
         """
+        if settings.graph_mode == "snapshot":
+            return
         if not ((company and product) or (product and issue) or regulations):
             return
         await self._run(
@@ -218,6 +222,7 @@ class GraphStore:
             receipt = sha256(repr((str(complaint_id), kind, targets)).encode()).hexdigest()
             await self._run(
                 """
+                WITH 1 AS guard WHERE NOT EXISTS { MATCH (:ResolveAISnapshot) }
                 MERGE (receipt:ComplaintContribution {id: $receipt_id})
                   ON CREATE SET receipt.applied = false
                 SET receipt.locked = true

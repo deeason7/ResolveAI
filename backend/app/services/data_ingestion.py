@@ -2,17 +2,9 @@
 Bulk ingest a normalized CFPB CSV into the complaints table.
 
 The downloader script writes a CSV with our internal column names so this
-service can stay dumb about CFPB-specific quirks. We stream the file row by
-row, accumulate batches of `batch_size`, and issue one multi-row INSERT per
-batch using Postgres ON CONFLICT DO NOTHING (keyed on cfpb_complaint_id) so
-re-running is safe.
-
-Why this shape:
-  - csv.DictReader is a generator → memory is bounded regardless of file size.
-  - SQLAlchemy Core insert() with values=[...] becomes a single multi-row INSERT,
-    which is ~50x faster than ORM session.add_all() for batches of this size.
-  - ON CONFLICT DO NOTHING leans on the UNIQUE constraint added in
-    migration c8a4d1f5e3b7 — idempotent without a SELECT-then-INSERT roundtrip.
+service can stream it row by row and commit once per logical batch. Each batch
+uses bounded multi-row inserts with Postgres ON CONFLICT DO NOTHING, keyed on
+cfpb_complaint_id.
 """
 
 from __future__ import annotations
@@ -31,6 +23,10 @@ from app.database import AsyncSessionLocal
 from app.models.complaint import Complaint
 
 log = logging.getLogger(__name__)
+
+# asyncpg allows at most 32,767 bound arguments per statement. Budget for one
+# bind per table column per row, including values provided by ORM defaults.
+_MAX_INSERT_ROWS = 32767 // len(Complaint.__table__.columns)
 
 
 @dataclass
@@ -83,35 +79,30 @@ async def _session():
 
 
 async def _flush_batch(batch: list[dict]) -> int:
-    """Insert one batch with ON CONFLICT DO NOTHING. Returns rows actually inserted."""
+    """Commit one logical batch and return the number of rows inserted."""
     if not batch:
         return 0
 
-    stmt = (
-        pg_insert(Complaint)
-        .values(batch)
-        .on_conflict_do_nothing(
-            index_elements=["cfpb_complaint_id"],
-        )
-    )
-
+    inserted = 0
     async with _session() as session:
-        result = await session.execute(stmt)
+        for start in range(0, len(batch), _MAX_INSERT_ROWS):
+            stmt = (
+                pg_insert(Complaint)
+                .values(batch[start : start + _MAX_INSERT_ROWS])
+                .on_conflict_do_nothing(index_elements=["cfpb_complaint_id"])
+            )
+            result = await session.execute(stmt)
+            # PostgreSQL rowcount excludes conflicts.
+            inserted += result.rowcount or 0
         await session.commit()
-        # rowcount on Postgres returns rows actually inserted (excludes conflicts)
-        return result.rowcount or 0
+    return inserted
 
 
 async def ingest_cfpb_csv(
     csv_path: Path | str,
     batch_size: int = 1500,
 ) -> IngestResult:
-    """Stream a normalized CFPB CSV into the complaints table.
-
-    batch_size is bounded by Postgres' wire-protocol limit of 32767 bind
-    parameters per statement. With ~17 columns per row, 1500 rows uses
-    ~25500 params — comfortably under the cap with headroom if columns grow.
-    """
+    """Stream a normalized CFPB CSV, committing every `batch_size` valid rows."""
     path = Path(csv_path)
     if not path.exists():
         raise FileNotFoundError(f"CSV not found: {path}")

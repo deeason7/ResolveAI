@@ -1,6 +1,6 @@
 # Fine-Tuning Data
 
-Working directories for the QLoRA pipeline. Everything below is gitignored — the artifacts are reproducible from the scripts plus a Groq API key.
+Working directories for the QLoRA pipeline. Keep generated datasets out of Git. Record the source sample, model, provider, script revision and split settings for each run.
 
 ## Layout
 
@@ -14,33 +14,30 @@ Working directories for the QLoRA pipeline. Everything below is gitignored — t
 
 ## Regenerating
 
-From a fresh checkout:
+Follow the [data setup](../../README.md#local-setup) for the download and
+admin-only bulk import. Review the candidate records and provider terms before
+sending any narratives. The labeling script defaults to Bedrock. For a dedicated
+credentials file see [local access and labeling](../../docs/deployment.md#local-access-and-labeling).
+Provider calls may incur charges. Labeling is independent of running the demo.
+
+For an authorized Groq labeling run, use the same provider and model identifier
+for labeling, audit and formatting. With a migrated development database and
+the Groq key available to the one-off container, a single-record example is:
 
 ```bash
-# 1. Pull the CFPB sample (~1.8 GB download, samples 200K rows)
-docker compose exec api python scripts/download_cfpb_data.py
-
-# 2. Ingest into Postgres
-docker compose exec api python scripts/import_cfpb.py
-
-# 3. Label 10K complaints with Groq (free tier ~50 days unattended, dev tier ~6 hours)
-docker compose exec api python fine_tuning/01_prepare_labels.py --limit 10000
-
-# 4. Audit the label distribution and skim a stratified human-review sample
-docker compose exec api python fine_tuning/audit_labels.py \
-  --label-source "bedrock:us.meta.llama3-3-70b-instruct-v1:0"
-
-# 5. Format into train/val/test splits
-docker compose exec api python fine_tuning/02_format_training_data.py
-
-# 6. Train on Colab T4 (see fine_tuning/03_train_qlora.py docstring)
-
-# 7. Evaluate the trained adapter (on Colab; --dry-run works locally)
-python fine_tuning/04_evaluate.py \
-  --adapter-dir ./resolveai-sentiment-lora \
-  --test-path fine_tuning/data/formatted/test.jsonl \
-  --output-dir fine_tuning/results
+docker compose run --rm --no-deps -e PYTHONPATH=/app api python /fine_tuning/01_prepare_labels.py --provider groq --model llama-3.3-70b-versatile --limit 1
 ```
+
+After enough labels exist for review and splitting, run from the repository root:
+
+```bash
+source_id=groq:llama-3.3-70b-versatile
+docker compose run --rm --no-deps -e PYTHONPATH=/app api python /fine_tuning/audit_labels.py --label-source "$source_id"
+docker compose run --rm --no-deps -e PYTHONPATH=/app api python /fine_tuning/02_format_training_data.py --label-source "$source_id"
+```
+
+Review the [training guide](../../docs/fine_tuning_guide.md) for historical
+experiments and evaluation limits.
 
 ## Why gitignored
 

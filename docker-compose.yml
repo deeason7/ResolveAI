@@ -10,7 +10,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
@@ -24,7 +24,7 @@ services:
     volumes:
       - redis_data:/data
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 10s
@@ -37,7 +37,7 @@ services:
     volumes:
       - qdrant_data:/qdrant/storage
     ports:
-      - "6334:6333"
+      - "127.0.0.1:6334:6333"
     healthcheck:
       test: ["CMD-SHELL", "bash -c '> /dev/tcp/localhost/6333' 2>/dev/null || exit 1"]
       interval: 10s
@@ -53,8 +53,8 @@ services:
     volumes:
       - neo4j_data:/data
     ports:
-      - "7475:7474"   # browser
-      - "7688:7687"   # bolt
+      - "127.0.0.1:7475:7474"   # browser
+      - "127.0.0.1:7688:7687"   # bolt
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
       interval: 15s
@@ -67,7 +67,7 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     ports:
-      - "11435:11434"
+      - "127.0.0.1:11435:11434"
     healthcheck:
       test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
       interval: 15s
@@ -81,7 +81,7 @@ services:
       dockerfile: Dockerfile
     env_file: .env
     ports:
-      - "8010:8000"
+      - "127.0.0.1:8010:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -96,7 +96,6 @@ services:
       - ./scripts:/scripts
       - ./fine_tuning:/fine_tuning
       - ./graph_seed:/graph_seed
-      - ${HOME}/.aws:/home/appuser/.aws:ro   # boto3 picks up creds from $HOME/.aws
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8000/api/v1/health || exit 1"]
       interval: 15s
@@ -146,7 +145,7 @@ services:
       dockerfile: Dockerfile
     env_file: .env
     ports:
-      - "8511:8501"
+      - "127.0.0.1:8511:8501"
     volumes:
       - ./frontend:/app    # hot-reload in dev, same as the api service
     depends_on:

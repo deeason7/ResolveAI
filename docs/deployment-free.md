@@ -7,11 +7,12 @@ old stream work or reconcile stranded cases.
 This is the existing alternative to the single-VM runbook
 ([deployment.md](deployment.md)). It splits the stack across managed services and
 uses a smaller corpus. Provider plans, card requirements, storage limits, idle
-policies and pricing have not been reverified; no zero-cost or availability
-promise is made. Confirm current account limits before deploying.
+policies and pricing vary. Confirm account limits and expected traffic
+before deploying.
 
-The hosting configuration uses the `deploy` branch. Local changes do not update
-hosted behavior until a reviewed deployment completes. Use only public/synthetic
+The release workflow publishes the `deploy` tree to the Space. Check the
+Streamlit source branch separately. A push to that branch may update the
+dashboard before the API release. Use only public/synthetic
 data while the workflow and recovery limits in [architecture.md](architecture.md)
 remain unresolved. Production examples skip local inference and send model
 requests to the configured cloud provider.
@@ -19,24 +20,26 @@ requests to the configured cloud provider.
 ## What runs where
 
 ```
-                Streamlit Community Cloud
- internet ───▶  frontend (Streamlit)  ── server-side ──▶  Hugging Face Space
-                                                          ├─ api (FastAPI)
-                                                          ├─ classification-worker
-                                                          ├─ resolution-worker
-                                                          └─ index-worker
-                                                              │  (one container,
-                                                              │   supervisord)
-                    ┌──────────────┬──────────────┬──────────┴─────┐
-                    ▼              ▼              ▼                ▼
-                 Neon           Upstash       Qdrant Cloud      Neo4j Aura
-                 (Postgres)     (Redis)       (vectors)         (graph)
-                                                   LLM ▶ Groq (configured plan)
+Browser → Space HTTPS origin → nginx on 7860
+                              ├─ /api/ → FastAPI on loopback 8000
+                              └─ /     → Streamlit on loopback 8501
+                                         (including WebSockets)
+Streamlit → configured HTTPS Space origin → /api/
+FastAPI and the supervised job worker → managed stores and inference
 ```
 
-The browser only ever talks to Streamlit; Streamlit calls the Space's API
-server-side. That's why `ENVIRONMENT=production` leaving the API's CORS allow-list
-empty is correct here too — there's no cross-origin browser call to permit.
+Use the direct Space root as the candidate entry point. A visitor can request
+both services in one Space lifecycle. This avoids a second wake step at
+Community Cloud. Keep the independently hosted dashboard available as a
+fallback during validation. Its API still depends on the Space.
+
+The dashboard derives its HTTPS origin from the first host in the
+[Space runtime variables](https://huggingface.co/docs/hub/spaces-overview)
+`HF_SPACE_HOST` or `SPACE_HOST`. Leave both provider values untouched.
+The server-side dashboard uses this fixed address for authentication,
+including secure refresh cookies. Confirm the Space can reach its own
+public origin. Never use a visitor-supplied host or a third-party endpoint.
+CORS can remain closed. Confirm the [demo account](access.md) is a viewer.
 
 ## Prerequisites
 
@@ -49,8 +52,8 @@ from the providers' published terms; the table describes component roles only.
 | [Upstash](https://upstash.com) | Session state and request limits |
 | [Qdrant Cloud](https://cloud.qdrant.io) | Narrative embeddings |
 | [Neo4j Aura](https://neo4j.com/cloud/aura-free/) | Derived graph |
-| [Hugging Face](https://huggingface.co) | API and three workers |
-| [Streamlit Community Cloud](https://streamlit.io/cloud) | Dashboard |
+| [Hugging Face](https://huggingface.co) | API and coordinated PostgreSQL job worker |
+| [Streamlit Community Cloud](https://streamlit.io/cloud) | Optional fallback dashboard |
 | [Groq](https://console.groq.com) | Cloud classification and drafting |
 
 ---
@@ -63,9 +66,8 @@ Create each service, then collect its connection details into a local
 - **Neon** → copy the connection string. Swap the driver to `postgresql+asyncpg://`
   and **drop** the `?sslmode=require` query (asyncpg ignores it); TLS is applied by
   `DB_REQUIRE_SSL=true` instead.
-- **Upstash** → copy the `rediss://` URL as-is for TLS. Redis handles
-  authentication state and request limits. The workers poll PostgreSQL for
-  durable jobs, with the interval configured by `JOB_POLL_SECONDS`.
+- **Upstash** → use the `rediss://` URL for TLS. Redis serves authentication
+  and request limits. PostgreSQL owns the job queue.
 - **Qdrant Cloud** → copy the cluster URL into `QDRANT_URL` and the key into
   `QDRANT_API_KEY`.
 - **Neo4j Aura** → save the generated password and `neo4j+s://` URI. Set
@@ -77,11 +79,12 @@ Create each service, then collect its connection details into a local
 
 ## 2. Backend → Hugging Face Space
 
-The root `Dockerfile` builds a single image. `supervisord` runs the API and the
-classification, resolution and indexing workers as separate programs in that
-container.
+The root `Dockerfile` builds one image that runs nginx, Streamlit, the API and the hosted job
+worker under `supervisord`. The worker handles all three job kinds in the same
+process and restarts independently of the API. See the [job runner's timing and
+recovery behavior](jobs.md#managed-space-worker).
 
-1. Create a Space with the Docker SDK and hardware appropriate to the workload.
+1. Verify the existing Docker Space and its hardware entitlement. Creating a new compute Space may require a paid plan.
 2. Add the Space front matter to the top of `README.md` on the revision it will
    build. The deployed GitHub branch `deploy` carries this header.
    ```yaml
@@ -95,7 +98,7 @@ container.
    pinned: false
    ---
    ```
-   `app_port: 7860` matches the `PORT` the Dockerfile sets and uvicorn binds.
+   `app_port: 7860` matches the public nginx listener.
 3. Configure variables and secrets in the Space using `.env.free.example`.
    Use `ENVIRONMENT=production`, `JOB_BACKEND=postgres` and
    `LLM_SKIP_LOCAL=true` for this topology. Include `DB_REQUIRE_SSL`,
@@ -145,17 +148,22 @@ PY
 .venv/bin/python ../graph_seed/seed_graph.py --limit 500
 ```
 
-Inspect stage output and persisted state before retrying. The download/extraction
-and import paths have known interruption and batch-size limits; do not infer a
-complete import from the existence of a nonempty output file.
+Before step 5, choose the graph mode. For a historical dashboard follow the
+[dedicated snapshot procedure](jobs.md#historical-graph-snapshots). The default
+incremental mode can count a seeded complaint again on its first worker replay.
+
+Inspect stage output and persisted state before retrying. The download,
+extraction, and import paths have known interruption limits. Verify the expected
+source and import counts before using a partially downloaded file.
 
 ---
 
-## 4. Frontend → Streamlit Community Cloud
+## 4. Optional fallback on Streamlit Community Cloud
 
-1. **New app** from your GitHub repo, branch **`deploy`**, main file
-   `frontend/app.py`. `frontend/requirements.txt` and `.streamlit/config.toml`
-   are picked up automatically.
+1. **New app** from your GitHub repo, reviewed dashboard branch, main file
+   `frontend/app.py`. Select Python 3.11 in **Advanced settings**.
+   Streamlit reads `frontend/requirements.txt` and `.streamlit/config.toml`.
+   [Streamlit deployment setup](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 2. **Set the secret.** In *Advanced settings → Secrets*, paste (see
    `.streamlit/secrets.toml.example`):
    ```toml
@@ -172,24 +180,69 @@ complete import from the existence of a nonempty output file.
 
 ## 5. Verify end to end
 
-Run these checks in an isolated rehearsal, then repeat them after release.
-Record the backend source SHA, frontend source SHA, database migration revision
-and each observed result.
+### Rehearse in isolation
 
-1. Confirm the Space runtime and build logs show the expected revision.
-   `GET /api/v1/health` checks that the API process answers. Verify datastore
-   connectivity and job progress separately.
-2. In the browser, sign in with a provisioned viewer and open an uncached case.
+Build the root Space image from the reviewed commit. Give the rehearsal its own
+PostgreSQL, Redis, graph and vector fixtures and use synthetic cases. If a
+separate hosted Space is available, point a staging Streamlit app at that
+Space and select the same candidate revision. A local or CI rehearsal can
+verify the image and workflow. Verify managed network connectivity separately.
+
+Rehearse a backup and restore, worker restart, and dependency outage. For an
+existing database with legacy Redis stream work, rehearse reconciliation with
+synthetic or sanitized inputs and record the migration and recovery sequence.
+[Queue reconciliation](jobs.md#plan-and-apply-reconciliation) ·
+[Backup and recovery](backup_recovery.md)
+
+### Verify runtime, session and job progress
+
+Record the backend source SHA, frontend source SHA, database migration revision,
+and observed results for the rehearsal. Repeat the approved checks after release.
+
+1. Compare the Space build and runtime logs to the selected revision.
+   Use `GET /api/v1/health` for liveness. Configure a separate readiness
+   bearer secret and use `GET /api/v1/ready` to confirm the packaged source
+   SHA, PostgreSQL connectivity, Alembic heads and Redis. Keep routine
+   liveness checks independent of database probes.
+2. In the browser, sign in as a provisioned viewer and open an uncached case.
    Let the access token expire and reload an uncached case to exercise HTTPS
-   refresh. Log out and confirm the protected page asks for sign-in again.
-3. Sign in as staff in the rehearsal environment and queue a classification job
-   for a designated synthetic case. Watch its status, attempts and age in
-   **Workspace**. Check the final classification and draft with the expected
-   workflow, and inspect index job completion before checking the vector and
-   graph results for known records. Verify the worker logs if the job stalls.
-   Follow [account provisioning](access.md) to grant viewer and staff access.
+   refresh. Log out and confirm the protected page requires sign-in again.
+3. In the rehearsal, sign in as staff and exercise synthetic intake through
+   classification, draft review and closure with inference disabled. Check
+   status, attempts and age in **Workspace**. Verify index jobs separately
+   and use known fixtures to confirm vector and graph reads. Follow
+   [account provisioning](access.md) for viewer and staff access.
 
 ### Cold starts and stalled jobs
+
+Test the [direct Space URL](https://huggingface.co/docs/hub/spaces-embed)
+in a clean browser after observing a sleeping runtime via provider metadata.
+Make the first request to `/` without a prior health probe. Record whether
+hosting resumes without a click, time to the password input, WebSocket
+connection, viewer access and dashboard data. Require a real hosted pass
+before switching public links. A platform error before the gateway starts
+is outside the container's control.
+
+Once nginx accepts traffic, a temporary startup failure on `/` returns a
+non-cacheable 503 page. It checks the root with HEAD for up to about 90
+seconds and opens the dashboard when available. It never retries credentials
+or case changes. Deep links do not run this startup check. If it times out,
+inspect all four supervised processes and the public HTTPS connection.
+
+For the fallback dashboard,
+[Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app)
+documents hibernation after 12 hours without traffic. If the hosting page
+offers a wake button, use it first. Dashboard code runs only after that step.
+[Hugging Face CPU Basic](https://huggingface.co/docs/hub/spaces-gpus#set-a-custom-sleep-time)
+documents a 48-hour inactivity threshold and automatic restart on a visit.
+Measure each startup separately. Neither threshold guarantees uptime.
+
+The retained dashboard permits existing users to sign in while hiding
+registration when access settings are unavailable. Before promoting a client
+that requires access settings, verify `GET /api/v1/auth/capabilities` returns
+HTTP 200 with a boolean `public_registration_enabled`. Check viewer sign-in
+and refresh with the incumbent client first. See the
+[startup tests](testing.md#dashboard-startup).
 
 A Streamlit page and its backend can start at different times. When the page
 reports an unavailable API or a timeout, record the time and inspect the
@@ -207,10 +260,19 @@ See [job ownership and retries](jobs.md#ownership-and-retries).
 
 ## Releasing
 
-Complete the rehearsal with the root `Dockerfile` and the reviewed commit
-before tagging. Set `RELEASE_SHA` to the reviewed commit on `origin/main` and
-`RELEASE_TAG` to a new version tag beginning with `v`. Pushing that tag triggers
-the [release workflow](../.github/workflows/deploy.yml).
+Check the actual Streamlit source branch before pushing. If it follows
+`main`, first integrate a tested release that retains the incumbent
+dashboard and dependency files. Run [both client checks](testing.md#deployment-verification).
+Verify that the current dashboard can still sign in and refresh against
+the new API before advancing the frontend. A deployment branch push alone
+does not establish which client or backend is serving.
+
+Configure `HF_TOKEN` with Space write access and a separate `READINESS_TOKEN`
+in GitHub Actions secrets. The Space needs the same readiness secret.
+Keep both out of the repository. Complete the rehearsal before tagging. Set `RELEASE_SHA` to the reviewed
+commit on `origin/main` and `RELEASE_TAG` to a new version tag beginning
+with `v`. Pushing that tag triggers the
+[release workflow](../.github/workflows/deploy.yml).
 
 ```bash
 : "${RELEASE_SHA:?Set the reviewed commit SHA}" "${RELEASE_TAG:?Set a new v-prefixed release tag}"
@@ -220,20 +282,28 @@ git fetch origin main &&
   git push origin "refs/tags/$RELEASE_TAG"
 ```
 
-The workflow runs lint, tests and the Compose API and frontend builds. It checks
-that the selected commit is on `main`, merges it into `deploy`, and publishes
-`deploy` to the Space's `main` to trigger a rebuild. Keep the Space front matter
-on `deploy`. Check the finished Space build and repeat the live browser and job
-checks above to verify the release.
+The workflow runs lint, tests, PostgreSQL integration, Compose image builds,
+and a separate build of the root Space image. It checks that the selected
+commit is on `main`, then prepares `deploy` from the checked source. The
+prepared commit retains the Space front matter, records the source SHA in
+`backend/BUILD_REVISION`, and preserves deployment history. Publishing it
+to the Space triggers a rebuild. After the build, verify the protected
+readiness response and repeat the approved browser and job checks.
 
-It needs one secret, `HF_TOKEN` — a Hugging Face token with **write** access to
-the Space, under *Settings → Secrets and variables → Actions*. Without it the
-job fails at the publication step. Inspect remote branch and hosting state
-before retrying a failed release.
+The workflow checks the running source SHA, PostgreSQL, schema, Redis
+and access settings for up to 15 minutes. Inspect the run summary for the
+source and destination commits. A successful API check still requires
+the viewer and staff browser rehearsals before UI promotion.
 
-A merge conflict fails the run; inspect the actual conflicting paths, which may
-include `README.md` where the front-matter lives. Fix it locally, push `deploy`, and
-re-run the workflow from the Actions tab.
+The first conversion accepts only the reviewed legacy deployment tip.
+Later releases verify the previous stamped tree and ancestry, then derive
+the new tree without merging application files. Both pushes require a
+fast-forward. If GitHub advances but the Space push fails, inspect the
+two remote tips and rerun the same release. The generator reuses the
+existing commit when source and tree match. If either history diverges,
+stop and review the unexpected changes. Never force-push to bypass the check.
+For failure after migration, preserve committed jobs and use a schema-compatible
+forward fix as described in [queue recovery](jobs.md#running-and-migration-boundary).
 
 ## Backups
 

@@ -10,6 +10,38 @@ stack. This describes configuration, not a production-readiness certification.
 Before a public release, verify access roles, session transport, recovery and the
 known workflow limitations in [architecture.md](architecture.md).
 
+## Local access and labeling
+
+Development Compose binds published ports to `127.0.0.1`. Open the dashboard
+on port 8511 and the API on 8010 from the Docker host. PostgreSQL (5433),
+Redis (6380), Qdrant (6334), Neo4j (7475 and 7688) and Ollama (11435) use the
+same loopback boundary. Containers continue to use service names and internal
+ports. Recreate existing containers to apply changes to ports and mounts.
+
+The CPU and GPU overlays for the production stack add a loopback API mapping
+at `127.0.0.1:8000` for diagnostics. For remote diagnostics use an SSH tunnel,
+for example `ssh -N -L 18000:127.0.0.1:8000 user@host`, then check
+`http://127.0.0.1:18000/api/v1/health`. Keep the dashboard on its private
+HTTPS route to the API. The base production stack exposes only Caddy.
+
+The serving API does not mount the developer's AWS directory. Keep credentials
+out of shared environment files and mounted project folders. For an authorized
+Bedrock labeling job, set `LABEL_CREDENTIALS` to the absolute path of a
+dedicated, short-lived AWS credentials file outside the checkout, with a
+`[default]` profile readable by the container user. Review provider cost and
+data handling first. The example sends a complaint to Bedrock and writes a
+label to the configured development database. Start the database and apply
+migrations beforehand.
+
+```sh
+test -f "${LABEL_CREDENTIALS:?Set the dedicated credentials file}" &&
+  docker compose run --rm --no-deps \
+    --volume "$LABEL_CREDENTIALS:/run/label-credentials:ro" \
+    --env AWS_SHARED_CREDENTIALS_FILE=/run/label-credentials \
+    --env PYTHONPATH=/app api python /fine_tuning/01_prepare_labels.py \
+    --provider bedrock --limit 1
+```
+
 ## What the production stack looks like
 
 ```

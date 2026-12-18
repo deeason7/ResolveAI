@@ -6,6 +6,7 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi.responses import PlainTextResponse
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -18,22 +19,31 @@ from app.models.job import Job, JobKind, JobStatus
 from app.models.resolution import Resolution
 from app.models.review_event import ReviewEvent
 from app.models.user import User
+from app.schemas.case_outcome import CaseClosureRequest, CaseDeliveryRequest
+from app.schemas.complaint import ComplaintPublic
 from app.schemas.resolution import (
+    ApproveRequest,
+    ManualDraftRequest,
     RejectRequest,
+    ResolutionExportRequest,
     ResolutionQueued,
     ResolutionRead,
     ReviewOutcome,
-    ReviewRequest,
 )
+from app.services.case_outcome import record_case_outcome
 from app.services.case_transitions import (
     TERMINAL_STATUSES,
     advance_case,
     conflict,
+    draft_sha256,
+    latest_resolution,
     lock_case,
     review_revision,
+    save_manual_revision,
 )
 from app.services.job_requests import admit, fingerprint, replay, request_identity
 from app.services.jobs import enqueue_job
+from app.services.resolution_export import prepare_approved_export
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/resolutions", tags=["resolutions"])
@@ -96,15 +106,10 @@ async def generate_resolution(
         raise conflict("Resolution generation already in progress")
     # A failed draft is still a reviewable revision. Require a rejection before
     # replacing it; unavailable inference with no draft can be retried directly.
-    latest = (
-        await session.exec(
-            select(Resolution)
-            .where(Resolution.complaint_id == complaint_id)
-            .order_by(Resolution.version.desc())
-            .limit(1)
-        )
-    ).first()
+    latest = await latest_resolution(session, complaint_id)
     if latest is not None:
+        if latest.author_id is not None and latest.input_revision == complaint.input_revision:
+            raise conflict("Save a new manual revision to revise this draft")
         reviewed = (
             await session.exec(select(ReviewEvent).where(ReviewEvent.resolution_id == latest.id))
         ).first()
@@ -127,6 +132,48 @@ async def generate_resolution(
     )
     await session.commit()
     return ResolutionQueued(complaint_id=complaint_id, job_id=job.id)
+
+
+@router.post("/{complaint_id}/export", response_class=PlainTextResponse)
+async def export_resolution(
+    complaint_id: uuid.UUID,
+    body: ResolutionExportRequest,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_writer),
+) -> PlainTextResponse:
+    content, filename = await prepare_approved_export(session, complaint_id, current_user.id, body)
+    await session.commit()
+    return PlainTextResponse(
+        content,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/{complaint_id}/simulate-delivery", response_model=ComplaintPublic)
+async def simulate_delivery(
+    complaint_id: uuid.UUID,
+    body: CaseDeliveryRequest,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_writer),
+) -> ComplaintPublic:
+    complaint = await record_case_outcome(session, complaint_id, current_user.id, body)
+    await session.commit()
+    return ComplaintPublic.model_validate(complaint)
+
+
+@router.post("/{complaint_id}/close-case", response_model=ComplaintPublic)
+async def close_case(
+    complaint_id: uuid.UUID,
+    body: CaseClosureRequest,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_writer),
+) -> ComplaintPublic:
+    complaint = await record_case_outcome(session, complaint_id, current_user.id, body)
+    await session.commit()
+    return ComplaintPublic.model_validate(complaint)
 
 
 async def _read_revisions(
@@ -189,6 +236,48 @@ async def list_revisions(
     return await _read_revisions(session, complaint_id)
 
 
+@router.post(
+    "/{complaint_id}/manual",
+    response_model=ResolutionRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def save_manual_resolution(
+    complaint_id: uuid.UUID,
+    body: ManualDraftRequest,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_writer),
+) -> ResolutionRead:
+    complaint, resolution = await save_manual_revision(
+        session,
+        complaint_id,
+        current_user.id,
+        expected_case_version=body.expected_case_version,
+        base_resolution_id=body.base_resolution_id,
+        draft_text=body.draft_text,
+        reason=body.reason,
+    )
+    session.add(
+        AuditLog(
+            user_id=current_user.id,
+            event="resolution_manual_draft_saved",
+            metadata_={
+                "complaint_id": str(complaint.id),
+                "resolution_id": str(resolution.id),
+                "base_resolution_id": (
+                    str(body.base_resolution_id) if body.base_resolution_id is not None else None
+                ),
+                "version": resolution.version,
+                "case_version": complaint.case_version,
+                "input_revision": resolution.input_revision,
+                "draft_sha256": draft_sha256(resolution.draft_text),
+                "reason": body.reason,
+            },
+        )
+    )
+    await session.commit()
+    return ResolutionRead(**resolution.model_dump(), case_version=complaint.case_version)
+
+
 def _audit(
     session: AsyncSession,
     current_user: User,
@@ -207,6 +296,11 @@ def _audit(
                 "case_version": complaint.case_version,
                 "review_event_id": str(event.id),
                 "feedback": event.feedback,
+                **(
+                    {"manual_review_confirmed": True}
+                    if event.action == "approved" and resolution.author_id is not None
+                    else {}
+                ),
             },
         )
     )
@@ -215,7 +309,7 @@ def _audit(
 @router.post("/{complaint_id}/approve", response_model=ReviewOutcome)
 async def approve_resolution(
     complaint_id: uuid.UUID,
-    body: ReviewRequest,
+    body: ApproveRequest,
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(require_writer),
 ) -> ReviewOutcome:
@@ -226,9 +320,10 @@ async def approve_resolution(
         body.expected_case_version,
         current_user.id,
         action="approved",
+        confirm_manual_review=body.confirm_manual_review,
     )
     _audit(session, current_user, complaint, resolution, event)
-    await session.flush()
+    await session.commit()
     return ReviewOutcome(
         complaint_id=complaint_id,
         resolution_id=resolution.id,

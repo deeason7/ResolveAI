@@ -36,17 +36,16 @@ an implemented restriction on intake.
 **Case:** Alex Example disputes a fictional account on a credit report. The
 complaint names Example Credit Bureau and contains no real identifying details.
 
-1. A staff user submits the synthetic narrative and records its case ID.
+1. A staff user submits the synthetic narrative in **Intake** and opens the saved
+   case.
 2. A reviewer finds it in the queue and inspects the classification alongside the
    original text. Provider failure must be distinguished from a scored case.
-3. The reviewer checks retrieved public cases and reference material, then requests
-   a draft that promises investigation rather than a particular result.
-4. The reviewer rejects unsupported wording with feedback and reads the saved
-   revision. Approval binds its exact ID and case version. Saved human edits
-   remain a required workflow improvement; the current draft is read-only.
-5. Export or simulated delivery should be recorded separately from approval.
-   Closure should require an explicit outcome, including unknown or unresolved.
-   These outcome steps are proposed, not current application capabilities.
+3. The reviewer checks available evidence and saves a staff-authored response
+   that proposes investigation. The reviewer can also revise a generated draft.
+4. A reviewer reads the exact saved text, compares revisions if needed, and
+   approves that version. Export produces the approved text and records the action.
+5. A staff reviewer records simulated delivery. When the exercise ends, they
+   close the case with an explicit outcome and reason.
 
 Measure task completion, time to a reviewed response, correction count, and whether
 reviewers can identify stale or unavailable evidence. Record participants, dataset,

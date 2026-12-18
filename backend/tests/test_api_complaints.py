@@ -444,6 +444,16 @@ class TestTriageQueue:
                 classification_stale=True,
                 classification_source="groq",
             ),
+            _queued(
+                company="Awaiting retry",
+                status=ComplaintStatus.pending,
+                classification_outcome=ClassificationState.unavailable,
+            ),
+            _queued(
+                company="Unattempted",
+                status=ComplaintStatus.pending,
+                classification_outcome=ClassificationState.pending,
+            ),
             _queued(company="Success", classification_outcome=ClassificationState.succeeded),
             _queued(
                 company="Closed",
@@ -458,11 +468,23 @@ class TestTriageQueue:
         )
         assert r.status_code == 200, r.text
         rows = {row["company"]: row for row in r.json()["items"]}
-        assert set(rows) == {"No labels", "Retained"}
+        assert set(rows) == {"No labels", "Retained", "Awaiting retry"}
         assert rows["No labels"]["urgency"] is None
         assert rows["No labels"]["classification_error"] == "providers_unavailable"
         assert rows["Retained"]["classification_source"] == "groq"
         assert rows["Retained"]["classification_stale"] is True
+
+        r = await client.get(QUEUE_URL, headers=_auth(analyst_token))
+        assert {row["company"] for row in r.json()["items"]} == {
+            "No labels",
+            "Retained",
+            "Awaiting retry",
+            "Success",
+        }
+        r = await client.get(
+            QUEUE_URL, params={"classification_outcome": "pending"}, headers=_auth(analyst_token)
+        )
+        assert [row["company"] for row in r.json()["items"]] == ["Unattempted"]
 
     async def test_orders_by_priority_desc_nulls_last(
         self, client: AsyncClient, analyst_token: str

@@ -54,8 +54,46 @@ _ENDPOINTS = [
             }
         },
     ),
+    (
+        "writer",
+        "PATCH",
+        "/api/v1/complaints/00000000-0000-0000-0000-000000000001/classification",
+        {
+            "json": {
+                "expected_case_version": 1,
+                "sentiment": "negative",
+                "intent": "dispute_resolution",
+                "urgency": 4,
+                "reason": "Synthetic triage evidence.",
+            },
+        },
+    ),
     ("writer", "POST", "/api/v1/resolutions/00000000-0000-0000-0000-000000000001/generate", {}),
+    (
+        "writer",
+        "POST",
+        "/api/v1/resolutions/00000000-0000-0000-0000-000000000001/manual",
+        {
+            "json": {
+                "expected_case_version": 1,
+                "base_resolution_id": None,
+                "draft_text": "Synthetic response",
+                "reason": "Synthetic manual review",
+            }
+        },
+    ),
     ("writer", "POST", "/api/v1/resolutions/00000000-0000-0000-0000-000000000001/approve", {}),
+    (
+        "writer",
+        "POST",
+        "/api/v1/resolutions/00000000-0000-0000-0000-000000000001/export",
+        {
+            "json": {
+                "resolution_id": "00000000-0000-0000-0000-000000000002",
+                "expected_case_version": 1,
+            }
+        },
+    ),
     (
         "writer",
         "POST",
@@ -65,6 +103,22 @@ _ENDPOINTS = [
         },
     ),
     ("admin", "POST", "/api/v1/complaints/bulk-import", {"json": {"path": "/tmp/nope.csv"}}),
+    *[
+        (
+            "writer",
+            "POST",
+            f"/api/v1/resolutions/00000000-0000-0000-0000-000000000001/{action}",
+            {
+                "json": {
+                    "resolution_id": "00000000-0000-0000-0000-000000000002",
+                    "expected_case_version": 1,
+                    "reason": "Synthetic case action",
+                    **fields,
+                }
+            },
+        )
+        for action, fields in [("simulate-delivery", {}), ("close-case", {"outcome": "unknown"})]
+    ],
 ]
 
 # guard class -> role -> is this role authorized? (False => expect a 403)

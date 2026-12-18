@@ -144,6 +144,31 @@ async def _identity(client, cid):
     return {"resolution_id": draft["id"], "expected_case_version": draft["case_version"]}
 
 
+async def test_export_rejects_saved_bytes_that_differ_from_approval(client, factory):
+    case_id = await _seed_complaint(factory, status=ComplaintStatus.draft_ready)
+    draft_id = await _seed_resolution(factory, case_id)
+    approval = await client.post(
+        APPROVE_URL.format(id=case_id), json=await _identity(client, case_id)
+    )
+    assert approval.status_code == 200, approval.text
+    async with factory() as session:
+        # Simulate corruption in SQLite, where the migration trigger is absent.
+        saved = await session.get(Resolution, draft_id)
+        saved.draft_text = "This text was never approved."
+        await session.commit()
+
+    response = await client.post(
+        f"/api/v1/resolutions/{case_id}/export",
+        json={
+            "resolution_id": str(draft_id),
+            "expected_case_version": approval.json()["case_version"],
+        },
+    )
+    assert response.status_code == 409
+    assert "no longer matches the approval" in response.json()["detail"]
+    assert [event.event for event in await _audit_events(factory)] == ["resolution_approved"]
+
+
 class TestGenerate:
     @pytest.mark.parametrize("stale", [False, True])
     async def test_retained_labels_after_outage_are_not_drafting_input(
