@@ -61,7 +61,15 @@ ID, and Neo4j uses unique contribution receipts so replaying the same associatio
 does not repeatedly increment counters. Partial store failure retries indexing
 without rerunning inference. Job payloads retain extracted entities for replay.
 
-Indexing checks the input revision. If an old external write finishes after a
+The backfill and worker use the same Qdrant fields. Both take entities from
+the latest index job for the complaint's current input revision. Missing
+metadata yields an empty list. Only imports with a CFPB ID include a narrative
+preview. Embeddings, entities and other metadata can still contain sensitive
+information. Pause case changes and workers for a backfill, then compare
+sampled payloads and input revisions to PostgreSQL before resuming writes.
+Old points remain unchanged until rewritten.
+
+The worker checks the input revision. If an old external write finishes after a
 newer input, it requests a durable rebuild of the current snapshot, including
 when the old lease has expired. Same-input writes are equivalent; case review
 status is not copied into the vector payload. External stores cannot participate
@@ -73,7 +81,7 @@ derived store is authoritative for review or case state.
 ## Running and migration boundary
 
 The application supports only `JOB_BACKEND=postgres`; there is no automatic Redis
-fallback. Fresh environments migrate through `f7c5b0e3d816`, then run:
+fallback. Fresh environments apply all migrations through the current Alembic head, then run:
 
 ```sh
 python -m app.workers.classification_worker

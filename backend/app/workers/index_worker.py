@@ -21,6 +21,7 @@ from app.services.case_transitions import lock_case
 from app.services.embedder import embed_text
 from app.services.graph_store import GraphStore, get_default_graph_store
 from app.services.jobs import complete_job, lock_owned_job, request_index_repair, supersede_job
+from app.services.vector_payload import vector_input_query, vector_payload
 from app.services.vector_store import VectorStore, get_default_store
 from app.workers.durable import DurableWorker
 
@@ -42,27 +43,20 @@ class IndexWorker(DurableWorker):
 
     async def process_job(self, job: Job) -> None:
         async with self.session_factory() as session:
-            complaint = await session.get(Complaint, job.complaint_id)
+            row = (
+                await session.exec(vector_input_query().where(Complaint.id == job.complaint_id))
+            ).one_or_none()
             owned = await lock_owned_job(session, job.id, job.lease_token)
             if owned is None:
                 return
-            if complaint is None or complaint.input_revision != job.input_revision:
+            if row is None or row[0].input_revision != job.input_revision:
                 supersede_job(owned)
                 await session.commit()
                 return
+            complaint, index_payload = row
             await session.commit()
         vector = await asyncio.to_thread(embed_text, complaint.narrative)
-        payload = {
-            "product": complaint.product,
-            "issue": complaint.issue,
-            "company": complaint.company,
-            "state": complaint.state,
-            "sentiment": complaint.sentiment,
-            "intent": complaint.intent,
-            "urgency": complaint.urgency,
-            "input_revision": complaint.input_revision,
-            "key_entities": (job.payload or {}).get("key_entities", []),
-        }
+        payload = vector_payload(complaint, index_payload)
         succeeded = False
         try:
             # The hosted worker also runs core job kinds. Initialize this
