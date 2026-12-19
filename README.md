@@ -5,9 +5,14 @@ queue, inspect similar public cases, generate a draft and review it. It combines
 FastAPI backend, PostgreSQL and a Streamlit interface with optional model inference.
 
 [Hosted demo](https://resolveaideeason.streamlit.app/) ·
+[Direct Space dashboard](https://deeason-resolveai.hf.space/) ·
 [Architecture](docs/architecture.md) · [Product scope](docs/product_scope.md) ·
 [Demo walkthrough](docs/demo_script.md) ·
 [Starting a sleeping demo](docs/deployment-free.md#cold-starts-and-stalled-jobs)
+
+Both dashboards use the same hosted API. Free hosting can sleep. Allow time
+for startup before selecting **Launch the demo**. See the
+[availability checks](docs/deployment-free.md#checking-availability).
 
 The demo is for public historical records and synthetic submissions. Hosting
 availability, loaded record counts and account roles must be verified against the
