@@ -5,11 +5,28 @@ All notable changes to ResolveAI are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Releases are cut from `main`; pushing a `v*` tag runs the reusable CI workflow
-and publishes through the deployment branch. The actual hosted image and
-post-deployment smoke gates remain separate work.
+The release workflow accepts version tags and manual runs on reviewed
+source from `main`. It tests the Space image and checks the running source,
+PostgreSQL, migration revision, Redis and access settings after publication.
 
-## [Unreleased]
+## 2026-12-18 — Managed deployment
+
+[Source 569446f](https://github.com/deeason7/ResolveAI/commit/569446f9bc1d5190d34ff061d0fdaa0e826f5ec5)
+shipped through a [manual workflow run](https://github.com/deeason7/ResolveAI/actions/runs/50375018524)
+without a new version tag. The API version remains 1.4.1. Use the release
+marker to distinguish builds.
+
+### Hosting and job processing
+
+- Added the Streamlit dashboard to the Space alongside FastAPI. The original
+  Community Cloud dashboard remains available. Both use the same backend.
+- Moved durable jobs to PostgreSQL with bounded retries and lease recovery.
+  The hosted worker wakes after commits and periodically checks for missed work.
+- Added API support for manual triage, response revisions, approved text export
+  and simulated delivery and closure. The hosted release retained the existing
+  dashboard while the updated client remained on the development branch.
+- Aligned vector metadata across worker and backfill writes and added an
+  optional historical graph snapshot mode.
 
 ### Security and recovery
 
@@ -28,7 +45,7 @@ post-deployment smoke gates remain separate work.
   invalidate refresh sessions. Legacy sessions require sign-in again.
 - Bcrypt inputs reject more than 72 UTF-8 bytes; hashing and verification run off
   the async event loop. Account throttles and bounded Redis failures fail closed.
-- Production Streamlit requests use private verified HTTPS through Caddy; frontend
+- The VM configuration uses private verified HTTPS through Caddy. Hosted frontend
   authentication failures clear partial state and provide bounded errors.
 
 ### Classification
@@ -37,8 +54,8 @@ post-deployment smoke gates remain separate work.
   manual and unknown legacy provenance. Total provider failure invents no labels.
 - Failed reclassification retains prior labels as stale. New outages enter human
   review without automatic drafting; generation/regeneration reject stale inputs.
-- Queue/detail/workspace views expose outage state and unknown urgency. Manual
-  editing and durable retry workflows remain separate unfinished work.
+- Queue/detail/workspace views expose outage state and unknown urgency. Staff can
+  submit manual corrections and retry eligible jobs through the API.
 
 ### Verification and documentation
 
@@ -48,7 +65,7 @@ post-deployment smoke gates remain separate work.
   safety, cost and workflow claims. Historical model scores are explicitly
   identified as contaminated-split results, not current quality evidence.
 - Documented account provisioning, recovery, and the unvalidated reviewer-workflow
-  hypothesis. This work has not been deployed by the local verification step.
+  hypothesis. Browser checks covered viewer sign-in, dashboard reads and logout on both hosts.
 
 ## [1.4.1] — 2026-08-21
 

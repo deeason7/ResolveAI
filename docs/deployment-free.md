@@ -28,7 +28,7 @@ Streamlit → configured HTTPS Space origin → /api/
 FastAPI and the supervised job worker → managed stores and inference
 ```
 
-Use the direct Space root as the candidate entry point. A visitor can request
+The [direct Space root](https://deeason-resolveai.hf.space/) serves the dashboard. A visitor can request
 both services in one Space lifecycle. This avoids a second wake step at
 Community Cloud. Keep the independently hosted dashboard available as a
 fallback during validation. Its API still depends on the Space.
@@ -212,6 +212,29 @@ and observed results for the rehearsal. Repeat the approved checks after release
    status, attempts and age in **Workspace**. Verify index jobs separately
    and use known fixtures to confirm vector and graph reads. Follow
    [account provisioning](access.md) for viewer and staff access.
+
+### Checking availability
+
+The [Space dashboard](https://deeason-resolveai.hf.space/) and the
+[Community Cloud dashboard](https://resolveaideeason.streamlit.app/) share an API.
+A database or API failure can affect both. The December 18 deployment passed
+viewer sign-in, dashboard reads and sign-out on both hosts after startup.
+
+1. Read the [Space runtime](https://huggingface.co/api/spaces/Deeason/resolveai/runtime)
+   before opening either dashboard. Record the UTC time and stage.
+2. Open the direct dashboard once in a fresh browser. Record time to the demo
+   button and password field. Record any manual refresh or wake click as an
+   interruption. Check the runtime again.
+3. Select **Launch the demo** once. Verify the reference date and recent
+   activity, then exit the demo. Separately verify the Community Cloud link.
+4. Check [API health](https://deeason-resolveai.hf.space/api/v1/health)
+   and the [release workflow](../.github/workflows/deploy.yml) for dependency
+   readiness. A successful health response alone only confirms API liveness.
+
+After a scheduled check, review both the result and the elapsed time since
+the previous success. Report missing visits separately. A run that starts
+in RUNNING cannot verify wake-up from SLEEPING. See the
+[GitHub scheduler limitations](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows).
 
 ### Cold starts and stalled jobs
 
