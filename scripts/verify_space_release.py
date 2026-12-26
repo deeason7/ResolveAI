@@ -33,7 +33,7 @@ def serving(source: str, token: str) -> bool:
         report.get("revision") == source
         and report.get("status") == "ready"
         and report.get("checks") == {"database": "ok", "schema": "ok", "redis": "ok"}
-        and isinstance(read("auth/capabilities").get("public_registration_enabled"), bool)
+        and read("auth/capabilities").get("public_registration_enabled") is False
     )
 
 
@@ -44,13 +44,14 @@ def main() -> None:
     while time.monotonic() < deadline:
         try:
             if serving(source, token):
-                print("Verified running API and access contract", source)
+                print("Verified running API and disabled public registration", source)
                 return
         except (HTTPException, OSError, ValueError):
             pass
         time.sleep(20)
     raise SystemExit(
-        "Space did not serve the expected ready API. Inspect the build before retrying."
+        "Space did not confirm the expected ready API with public registration disabled. "
+        "Inspect the build and access settings before retrying."
     )
 
 

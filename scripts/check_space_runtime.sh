@@ -19,6 +19,9 @@ docker run -d --name "$pg" --network "$prefix" -e POSTGRES_USER=fixture \
   -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=fixture postgres:16.3-alpine >/dev/null
 docker run -d --name "$redis" --network "$prefix" redis:7.2-alpine >/dev/null
 config=(--network "$prefix" -e ENVIRONMENT=development -e LLM_SKIP_LOCAL=true
+  -e HF_HUB_OFFLINE=1 -e PUBLIC_REGISTRATION_ENABLED=false
+  -e DEMO_EMAIL=viewer@example.com -e DEMO_PASSWORD=disposable-viewer-only
+  -e JOB_LEASE_SECONDS=8 -e JOB_HEARTBEAT_SECONDS=2 -e JOB_MAX_ATTEMPTS=2
   -e "DATABASE_URL=postgresql+asyncpg://fixture:fixture@$pg:5432/fixture"
   -e "REDIS_URL=redis://$redis:6379/0"
   -e NEO4J_URI=bolt://127.0.0.1:1 -e NEO4J_PASSWORD=fixture
@@ -32,37 +35,17 @@ done
 docker run --rm "${config[@]}" --entrypoint alembic "$image" upgrade head
 docker run -d --name "$app" "${config[@]}" "$image" >/dev/null
 
+# Provision the two synthetic users without opening public registration.
+provision() {
+  docker exec -i -e FIXTURE_PASSWORD="$3" "$app" python - \
+    --database-url-env DATABASE_URL create --email "$1" --full-name "Synthetic $2" \
+    --role "$2" --password-env FIXTURE_PASSWORD --apply < "$repo/scripts/manage_users.py"
+}
+provision viewer@example.com viewer disposable-viewer-only
+provision analyst@example.com analyst disposable-analyst-only
+
 check() {
-  docker exec -i "$app" python - "$revision" "$1" <<'PY'
-import sys, time, httpx
-revision, outage = sys.argv[1:]
-expected = dict(database="ok", schema="ok", redis="ok")
-if outage != "none":
-    expected[outage] = "unavailable"
-if outage == "database":
-    expected["schema"] = "not_checked"
-deadline = time.monotonic() + 45
-with httpx.Client(base_url="http://127.0.0.1:7860/api/v1", timeout=8) as client:
-    while True:
-        try:
-            live = client.get("/health")
-            response = client.get("/ready", headers={"Authorization":"Bearer fixture-check"})
-            if live.status_code in (502, 503, 504) or response.status_code in (502, 504):
-                time.sleep(1)
-                continue
-            body = response.json()
-            if (live.status_code == 200 and live.json()["status"] == "ok"
-                and response.status_code == (200 if outage == "none" else 503)
-                and body["revision"] == revision and body["checks"] == expected
-                and body["status"] == ("ready" if outage == "none" else "not_ready")):
-                print(revision, body["checks"], flush=True)
-                break
-        except httpx.TransportError:
-            pass
-        if time.monotonic() >= deadline:
-            raise SystemExit(f"Readiness did not converge for outage={outage}")
-        time.sleep(1)
-PY
+  docker exec -i "$app" python - "$revision" "$1" < "$repo/scripts/check_space_readiness.py"
 }
 
 client_check() {
@@ -74,12 +57,13 @@ from types import SimpleNamespace
 sys.path.insert(0, "/tmp")
 sys.modules["streamlit"] = SimpleNamespace(session_state={}, cache_data=lambda **kw: lambda f:f)
 import checked_client as client
-email = "before@example.com"
-password = "disposable-viewer-only"
-assert client.auth_capabilities()["public_registration_enabled"] is True
-if sys.argv[1] == "before":
-    client.register(email, "Synthetic Viewer", password)
-client.DEMO_EMAIL, client.DEMO_PASSWORD = email, password
+assert client.auth_capabilities()["public_registration_enabled"] is False
+try:
+    client.register("new@example.com", "Synthetic Viewer", "disposable-viewer-only")
+except client.ApiError as exc:
+    assert exc.status_code == 403
+else:
+    raise AssertionError("The demo accepted public registration")
 client.start_demo()
 assert client.is_demo()
 try:
@@ -90,7 +74,7 @@ else:
     raise AssertionError("Viewer write was allowed")
 assert client.me()["role"] == "viewer"
 assert client._try_refresh()
-assert client.me()["email"] == email
+assert client.me()["email"] == client.DEMO_EMAIL
 client.logout()
 assert not client.is_authenticated()
 print("Viewer login, refresh and local logout passed", sys.argv[1])
@@ -125,6 +109,7 @@ async def check_dashboard():
 asyncio.run(check_dashboard())
 PY
 client_check "$incumbent" before
+docker exec -i "$app" python - exercise < "$repo/scripts/check_space_workflow.py"
 for dependency in redis database; do
   container="$redis"
   if [[ $dependency = database ]]; then container="$pg"; fi
@@ -134,33 +119,5 @@ for dependency in redis database; do
   check none
 done
 client_check "$revision" after
-# Exercise supervisor recovery without signalling any host process.
-docker exec -i "$app" python - <<'PY'
-import os, signal, time
-from pathlib import Path
-
-def workers():
-    found = set()
-    for path in Path("/proc").glob("[0-9]*/cmdline"):
-        try:
-            if b"app.workers.hosted" in path.read_bytes().split(b"\x00"):
-                found.add(int(path.parent.name))
-        except FileNotFoundError:
-            continue
-    return found
-
-original = workers()
-assert len(original) == 1, original
-os.kill(next(iter(original)), signal.SIGTERM)
-for _ in range(60):
-    current = workers()
-    if len(current) == 1 and current.isdisjoint(original):
-        time.sleep(2)
-        if workers() == current:
-            print("Supervisor replaced the hosted worker")
-            break
-    time.sleep(0.5)
-else:
-    raise SystemExit("Worker failed to restart")
-PY
+docker exec -i "$app" python - verify < "$repo/scripts/check_space_workflow.py"
 check none

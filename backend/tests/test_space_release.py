@@ -166,6 +166,9 @@ def test_resume_after_partial_publication_and_refuse_concurrent_change(release_h
         ("old", "ok", False, False),
         ("new", "unavailable", False, False),
         ("new", "ok", "false", False),
+        ("new", "ok", True, False),
+        ("new", "ok", None, False),
+        ("new", "ok", 0, False),
         ("new", "ok", False, True),
     ],
 )

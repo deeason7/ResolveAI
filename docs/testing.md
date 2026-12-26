@@ -127,15 +127,28 @@ The gateway checks cover the root HTML, Streamlit health, WebSocket upgrade,
 API routing and rejection of a root POST. Verify a real browser separately
 using the [cold-start procedure](deployment-free.md#cold-starts-and-stalled-jobs).
 
-The main client registers a synthetic viewer. Both client modules exercise
-demo access, denied complaint submission, profile lookup, refresh and local
-sign-out. The candidate signs back in after each store has been stopped and
-restarted. During each outage liveness must stay up and readiness must report
-the affected dependency. Supervisor must replace a terminated worker.
+The fixture provisions a viewer and an analyst with public registration
+disabled. The incumbent and candidate clients both check that registration
+returns HTTP 403. They sign in as the viewer, try a denied complaint
+submission, refresh the session and sign out.
+
+The [staff check](../scripts/check_space_workflow.py) holds a case lock
+while the worker claims a new complaint. It stops the worker mid-job,
+waits for its replacement to reclaim the lease and checks that the first
+lease cannot authorize a write. With model providers disabled, the analyst
+can triage manually, save two revisions, approve the second, export the
+exact reviewed bytes, simulate delivery and close the case.
+
+The fixture stops and restarts Redis and PostgreSQL separately. Liveness
+must stay up during each outage. Readiness must identify the unavailable
+store and recover within a 45-second budget for each transition. Requests
+and retries share that budget. The test reads the case, drafts, decision,
+audit trail and job back from PostgreSQL after both restarts. The complete
+image job has a 20-minute limit.
 
 This check runs HTTP in development mode with Streamlit session state stubbed.
 It does not verify production HTTPS cookies, a real hosting network, browser
-rendering or recovery of an in-flight job. Use the actual incumbent client
+rendering or the provider's idle wake behavior. Use the actual incumbent client
 revision as the second argument when the dashboard differs from main.
 
 Use [managed end-to-end checks](deployment-free.md#5-verify-end-to-end) or

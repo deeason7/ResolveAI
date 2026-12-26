@@ -317,9 +317,10 @@ to the Space triggers a rebuild. After the build, verify the protected
 readiness response and repeat the approved browser and job checks.
 
 The workflow checks the running source SHA, PostgreSQL, schema, Redis
-and access settings for up to 15 minutes. Inspect the run summary for the
-source and destination commits. A successful API check still requires
-the viewer and staff browser rehearsals before UI promotion.
+and access settings for up to 15 minutes. For this demo, the access
+endpoint must return `public_registration_enabled` as JSON `false`.
+Inspect the run summary for the source and destination commits. Verify
+the viewer and staff flows in a browser before promoting the UI.
 
 The first conversion accepts only the reviewed legacy deployment tip.
 Later releases verify the previous stamped tree and ancestry, then derive
