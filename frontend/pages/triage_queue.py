@@ -108,7 +108,7 @@ def _queue_table(items: list[dict]) -> int | None:
     event = st.dataframe(
         view,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         on_select="rerun",
         selection_mode="single-row",
         column_config={
@@ -139,7 +139,7 @@ def _action_panel(item: dict) -> None:
         st.caption(classification_notice(item))
 
         opener, trigger, hint = st.columns([1, 1, 2])
-        if opener.button("🔍 Open detail", use_container_width=True):
+        if opener.button("🔍 Open detail", width="stretch"):
             st.session_state["detail_complaint_id"] = item["id"]
             st.switch_page("pages/complaint_detail.py")
         role = (api_client.current_user() or {}).get("role")
@@ -150,7 +150,7 @@ def _action_panel(item: dict) -> None:
             and trigger.button(
                 "⚙️ Generate resolution",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 disabled=not can_generate(item),
                 help="Complete classification or manual triage before drafting.",
             )

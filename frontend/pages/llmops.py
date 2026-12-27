@@ -87,7 +87,7 @@ def _cost_chart(costs: dict) -> None:
         yaxis_title="daily $",
         yaxis2={"overlaying": "y", "side": "right", "showgrid": False, "title": "cumulative $"},
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def _routing_pie(routing: dict) -> None:
@@ -108,7 +108,7 @@ def _routing_pie(routing: dict) -> None:
         color_discrete_map=PROVIDER_COLORS,
     )
     fig.update_layout(margin=PLOT_MARGIN, height=320)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(
         "`none` = deterministic fail-closed path (no provider answered); "
         "`(fallback)` marks cloud calls covering for an unavailable local model."
@@ -138,7 +138,7 @@ def _latency_bars(latency: dict) -> None:
         color_discrete_sequence=["#1565c0", "#c62828"],
     )
     fig.update_layout(margin=PLOT_MARGIN, height=320, xaxis_title=None)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(
         "Log scale on purpose — local CPU inference and cloud calls differ by orders of magnitude."
     )
@@ -159,7 +159,7 @@ def _drift_area(drift: dict) -> None:
         markers=True,
     )
     fig.update_layout(margin=PLOT_MARGIN, height=320, xaxis_title=None, yaxis_title=None)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(
         "Bucketed by when the classify call ran (not the complaint's event date) — "
         "a shifting mix here is drift worth investigating."
@@ -179,7 +179,7 @@ def _violation_log() -> None:
     st.dataframe(
         df,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         column_config={
             "created_at": st.column_config.DatetimeColumn("When", format="YYYY-MM-DD HH:mm"),
             "layer": "Layer",

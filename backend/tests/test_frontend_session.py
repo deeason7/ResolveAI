@@ -335,3 +335,23 @@ def test_refresh_replay_preserves_job_key_and_rotates_access_token(frontend, mon
     assert module._job_request("/resolutions/synthetic/generate") == {"job_id": "same-job"}
     assert requests[0].headers["Idempotency-Key"] == requests[1].headers["Idempotency-Key"]
     assert requests[1].headers["Authorization"] == "Bearer new"
+
+
+@pytest.mark.parametrize("logout_status", [204, 503])
+def test_logout_discards_all_account_bound_widget_state(frontend, monkeypatch, logout_status):
+    module, state = frontend
+    clients = transport(module, monkeypatch, lambda req: httpx.Response(logout_status))
+    state.update(
+        access_token="staff",
+        user={"role": "analyst"},
+        detail_id_input="selected",
+        detail_complaint_id="pending",
+        graph_center_pending="staff selection",
+        graph_node_input="previous search",
+        pending_job_requests={"job": "key"},
+        manual_response_editor={"body": "unsaved edit"},
+        prepared_response_export={"content": b"prepared"},
+    )
+    module.logout()
+    assert state == {}
+    assert len(clients) == 1 and clients[0].is_closed

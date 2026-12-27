@@ -24,7 +24,7 @@ def render_login_page() -> None:
             "Explore public complaint examples, triage, and response drafts. "
             "The shared demo has server-enforced viewer access."
         )
-        launch = st.button("🚀 Launch the demo", type="primary", use_container_width=True)
+        launch = st.button("🚀 Launch the demo", type="primary", width="stretch")
 
     # A button click starts a new script run, even during an earlier cold read.
     # Wait for the public settings on this run before sending any credentials.
@@ -58,7 +58,7 @@ def render_login_page() -> None:
         email = st.text_input("Email")
         password = st.text_input("Password", type="password")
         st.caption("If you cannot sign in, contact an administrator for a password reset.")
-        if st.form_submit_button("Sign in", type="primary", use_container_width=True):
+        if st.form_submit_button("Sign in", type="primary", width="stretch"):
             try:
                 api_client.login(email, password)
             except api_client.ApiError as exc:
@@ -75,7 +75,7 @@ def render_login_page() -> None:
         email = st.text_input("Email", key="reg_email")
         password = st.text_input("Password (min 8 characters)", type="password", key="reg_password")
         st.caption("Passwords must fit within 72 UTF-8 bytes; some characters use multiple bytes.")
-        if st.form_submit_button("Create account", use_container_width=True):
+        if st.form_submit_button("Create account", width="stretch"):
             try:
                 api_client.register(email, full_name, password)
             except api_client.ApiError as exc:

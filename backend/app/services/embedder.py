@@ -40,7 +40,7 @@ def _get_model() -> SentenceTransformer:
     log.info(
         "model loaded: max_seq_length=%d embedding_dim=%d",
         model.max_seq_length,
-        model.get_sentence_embedding_dimension(),
+        model.get_embedding_dimension(),
     )
     return model
 

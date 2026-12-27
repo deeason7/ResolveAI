@@ -32,6 +32,8 @@ def test_compose_boundary(tmp_path, variant):
         "POSTGRES_DB=fixture\nREDIS_PASSWORD=fixture\nNEO4J_USER=fixture\nNEO4J_PASSWORD=fixture\n"
     )
     command = ["docker", "compose", "--env-file", env_file, "--profile", "local-llm"]
+    if variant == "dev":
+        command.extend(["--profile", "labeling"])
     files = [base]
     if variant in ("cpu", "gpu"):
         files.append(f"docker-compose.{variant}.yml")
@@ -62,6 +64,9 @@ def test_compose_boundary(tmp_path, variant):
 
     if variant == "dev":
         assert ports == DEV_PORTS
+        assert services["labeling"]["profiles"] == ["labeling"]
+        assert services["labeling"]["build"]["target"] == "labeling"
+        assert not services["labeling"].get("ports")
     else:
         assert services["frontend"]["environment"]["API_URL"] == "https://synthetic.invalid:8443"
         assert ports == (set() if variant == "prod" else {("api", "8000", 8000)})

@@ -1,6 +1,6 @@
 """Tests for the Ollama->Groq fallback LLM client.
 
-Providers are faked at the instructor-client boundary: we build a real
+Most providers are faked at the instructor-client boundary: we build a real
 ``LLMClient`` (offline — constructing OpenAI clients makes no network call) and
 then swap ``_clients`` so ``structured`` exercises the real chain-walking and
 token-extraction logic against controllable fakes.
@@ -8,11 +8,12 @@ token-extraction logic against controllable fakes.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from openai import RateLimitError
+from openai import OpenAI, RateLimitError
 from pydantic import BaseModel
 
 from app.services.llm_client import (
@@ -404,3 +405,59 @@ class TestWrappedRateLimitBackoff:
         assert resp.provider == Provider.GROQ
         assert resp.is_fallback is True
         assert len(bad.chat.completions.calls) == 1  # no retry loop
+
+
+def test_sdk_retry_and_structured_response(monkeypatch):
+    """Exercise both installed SDKs through HTTP, including a real wrapped 429."""
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(
+                429, headers={"retry-after": "0"}, json={"error": {"message": "try again"}}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "resolveai-sentiment",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": '{"x": 7}'},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15},
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        monkeypatch.setattr(
+            "app.services.llm_client.OpenAI", lambda **kw: OpenAI(http_client=http, **kw)
+        )
+        result = LLMClient(_settings(rate_limit_retries=1)).structured(
+            _Dummy, [{"role": "user", "content": "Return a number."}], max_retries=1
+        )
+
+    assert [r.url.path for r in requests] == ["/v1/chat/completions"] * 2
+    assert all(json.loads(r.content)["model"] == "resolveai-sentiment" for r in requests)
+    assert isinstance(result.data, _Dummy)
+    assert result.data.model_dump() == {"x": 7}
+    assert result.raw_json == '{"x": 7}'
+    assert result.provider is Provider.OLLAMA and not result.is_fallback
+    assert (result.prompt_tokens, result.completion_tokens) == (11, 4)
+
+
+def test_programming_error_does_not_trigger_fallback():
+    client = LLMClient(_settings(groq_key="unused"))
+    local = _FakeClient(exc=TypeError("invalid request construction"))
+    fallback = _FakeClient(result=(_Dummy(x=7), _completion()))
+    client._clients = {Provider.OLLAMA: local, Provider.GROQ: fallback}
+
+    with pytest.raises(TypeError, match="invalid request construction"):
+        client.structured(_Dummy, [{"role": "user", "content": "Return a number."}])
+    assert not fallback.chat.completions.calls

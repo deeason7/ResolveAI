@@ -14,7 +14,7 @@ import streamlit as st
 
 import api_client
 
-# api_client.clear_session() pops this on logout (string kept in sync there).
+# The tour starts fresh when the account session is cleared.
 _STEP_KEY = "tour_step"
 
 STEPS = [
@@ -143,19 +143,19 @@ def render(page: str) -> None:
         if step["try"]:
             st.caption(f"💡 {step['try']}")
         back, nxt, skip, _ = st.columns([1, 1, 1, 3])
-        if back.button("⬅ Back", key="tour_back", disabled=idx == 0, use_container_width=True):
+        if back.button("⬅ Back", key="tour_back", disabled=idx == 0, width="stretch"):
             _goto(idx - 1, page)
         if nxt.button(
             "Finish ✓" if last else "Next ➡",
             key="tour_next",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         ):
             if last:
                 st.session_state[_STEP_KEY] = None
                 st.rerun()
             else:
                 _goto(idx + 1, page)
-        if not last and skip.button("End tour", key="tour_skip", use_container_width=True):
+        if not last and skip.button("End tour", key="tour_skip", width="stretch"):
             st.session_state[_STEP_KEY] = None
             st.rerun()

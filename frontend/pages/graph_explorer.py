@@ -3,15 +3,16 @@ Knowledge Graph Explorer — walk the Neo4j graph visually.
 
 The backend's /graph/explore returns a bounded subgraph (APOC traversal,
 depth-capped) as plain node/edge dicts; this page renders it with pyvis —
-a vis.js HTML canvas embedded via st.components. Clicks stay in the
+a vis.js HTML canvas embedded via st.iframe. Clicks stay in the
 browser with this library, so expanding happens through the inspect panel:
 pick a node, hit "Explore from here", and the graph re-centers on it.
 """
 
 from __future__ import annotations
 
+from html import escape
+
 import streamlit as st
-import streamlit.components.v1 as components
 from pyvis.network import Network
 
 import api_client
@@ -48,8 +49,8 @@ def _hover_text(node: dict) -> str:
 
 
 def _render_network(nodes: list[dict], edges: list[dict]) -> None:
-    # in_line embeds vis.js into the HTML string itself — the component is
-    # fully self-contained, no CDN or sidecar files to serve.
+    # PyVis embeds vis.js and serializes labels as JSON. Its tooltip titles
+    # accept HTML, so treat graph properties and relationship names as text.
     net = Network(height="600px", width="100%", directed=True, cdn_resources="in_line")
     for node in nodes:
         label = _display_name(node)
@@ -58,17 +59,17 @@ def _render_network(nodes: list[dict], edges: list[dict]) -> None:
             node["id"],
             label=label[:MAX_LABEL_CHARS] + ("…" if len(label) > MAX_LABEL_CHARS else ""),
             color=NODE_COLORS.get(primary, "#9e9e9e"),
-            title=_hover_text(node),
+            title=escape(_hover_text(node)),
         )
     for edge in edges:
-        net.add_edge(edge["source"], edge["target"], title=edge["type"])
+        net.add_edge(edge["source"], edge["target"], title=escape(edge["type"]))
     if len(nodes) > PHYSICS_MAX_NODES:
         net.toggle_physics(False)
         st.caption(
             f"{len(nodes)} nodes — physics layout disabled for performance; "
             "drop the depth for the animated view."
         )
-    components.html(net.generate_html(notebook=False), height=620, scrolling=False)
+    st.iframe(net.generate_html(notebook=False), height=620)
 
 
 def _inspect_panel(nodes: list[dict]) -> None:
@@ -100,7 +101,7 @@ def _inspect_panel(nodes: list[dict]) -> None:
         if props:
             st.write(props)
 
-    if st.button("🧭 Explore from here", use_container_width=True):
+    if st.button("🧭 Explore from here", width="stretch"):
         st.session_state[PENDING_KEY] = _display_name(node)
         st.rerun()
 
@@ -113,12 +114,13 @@ tour.render("graph_explorer")
 pending = st.session_state.pop(PENDING_KEY, None)
 if pending:
     st.session_state[INPUT_KEY] = pending
+elif INPUT_KEY not in st.session_state:
+    st.session_state[INPUT_KEY] = DEFAULT_NODE
 
 search_col, depth_col = st.columns([3, 1])
 with search_col:
     node_query = st.text_input(
         "Start node (company, product, issue, or regulation id)",
-        value=DEFAULT_NODE,
         key=INPUT_KEY,
     )
 with depth_col:

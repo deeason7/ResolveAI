@@ -1,6 +1,7 @@
 """Exercise the real login screen with a simulated gateway and no network."""
 
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -42,6 +43,8 @@ class EntryTest(unittest.TestCase):
             if self.elapsed < self.wake_at:
                 return httpx.Response(503)
             return httpx.Response(self.status, json=self.settings)
+        if path == "/auth/logout":
+            return httpx.Response(204)
         if path == "/auth/login":
             if self.login_timeout:
                 raise httpx.ReadTimeout("private gateway diagnostics")
@@ -97,3 +100,38 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(self.calls.count(("POST", "/auth/login")), 1)
         self.assertIn("try again", self.screen.error[0].value)
         self.assertNotIn("private", self.screen.error[0].value)
+
+    def test_demo_after_staff_logout_opens_an_empty_detail_page(self):
+        detail = Path(__file__).resolve().parents[1] / "pages/complaint_detail.py"
+        self.screen = AppTest.from_string(
+            f"""
+import runpy
+import api_client
+import auth
+import streamlit as st
+
+if not api_client.is_authenticated():
+    auth.render_login_page()
+elif api_client.is_demo():
+    runpy.run_path({str(detail)!r})
+elif st.button("Sign out"):
+    api_client.logout()
+    st.rerun()
+"""
+        )
+        state = self.screen.session_state
+        state["access_token"] = "staff"
+        state["user"] = {"role": "analyst"}
+        state["detail_id_input"] = "previous-case"
+        state["detail_complaint_id"] = "pending-handoff"
+        self.screen.run()
+        self.assertEqual(self.screen.button[0].label, "Sign out")
+        self.screen.button[0].click().run()
+        self.assertFalse(self.screen.exception)
+        self.assertNotIn("detail_id_input", state)
+        self.assertNotIn("detail_complaint_id", state)
+        self.launch()
+        self.assertEqual(self.screen.text_input[0].label, "Complaint ID")
+        self.assertEqual(self.screen.text_input[0].value, "")
+        self.assertIn("Open a complaint", self.screen.info[0].value)
+        self.assertFalse(any("/complaints/" in path for _, path in self.calls))

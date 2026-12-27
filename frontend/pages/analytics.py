@@ -41,7 +41,7 @@ def _weekly_trend() -> None:
         markers=True,
     )
     fig.update_layout(margin=PLOT_MARGIN, height=340, xaxis_title=None, yaxis_title=None)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def _product_treemap(items: list[dict]) -> None:
@@ -69,7 +69,7 @@ def _product_treemap(items: list[dict]) -> None:
         hover_data=["urgent"],
     )
     fig.update_layout(margin=PLOT_MARGIN, height=380)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption("Sized by complaint volume, colored by classified urgent (U4+U5) count.")
 
 
@@ -94,7 +94,7 @@ def _urgency_histogram(items: list[dict]) -> None:
     fig.update_layout(
         margin=PLOT_MARGIN, height=380, showlegend=False, xaxis_title=None, yaxis_title=None
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption("n/a = not yet classified — the bar is the classifier's remaining backlog.")
 
 
@@ -121,7 +121,7 @@ def _risk_scorecard() -> None:
     st.dataframe(
         pd.DataFrame(rows),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         column_config={
             "company": "Company",
             "total_complaints": st.column_config.NumberColumn("Complaints", format="%d"),

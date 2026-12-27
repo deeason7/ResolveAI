@@ -48,15 +48,23 @@ check() {
   docker exec -i "$app" python - "$revision" "$1" < "$repo/scripts/check_space_readiness.py"
 }
 
+# Exercise the incumbent dashboard against the new API, then read the
+# candidate client directly from the image that survived both outages.
+git -C "$repo" show "$incumbent:frontend/api_client.py" | docker exec -i "$app" \
+  python -c 'import sys; open("/tmp/incumbent_client.py","wb").write(sys.stdin.buffer.read())'
+
 client_check() {
-  git -C "$repo" show "$1:frontend/api_client.py" | docker exec -i "$app" \
-    python -c 'import sys; open("/tmp/checked_client.py","wb").write(sys.stdin.buffer.read())'
-  docker exec -i -e API_URL=http://127.0.0.1:7860 "$app" python - "$2" <<'PY'
+  docker exec -i -e API_URL=http://127.0.0.1:7860 "$app" /opt/dashboard/bin/python - "$1" <<'PY'
 import sys
 from types import SimpleNamespace
-sys.path.insert(0, "/tmp")
-sys.modules["streamlit"] = SimpleNamespace(session_state={}, cache_data=lambda **kw: lambda f:f)
-import checked_client as client
+state = {}
+sys.modules["streamlit"] = SimpleNamespace(session_state=state, cache_data=lambda **kw: lambda f:f)
+if sys.argv[1] == "before":
+    sys.path.insert(0, "/tmp")
+    import incumbent_client as client
+else:
+    sys.path.insert(0, "/dashboard")
+    import api_client as client
 assert client.auth_capabilities()["public_registration_enabled"] is False
 try:
     client.register("new@example.com", "Synthetic Viewer", "disposable-viewer-only")
@@ -75,8 +83,11 @@ else:
 assert client.me()["role"] == "viewer"
 assert client._try_refresh()
 assert client.me()["email"] == client.DEMO_EMAIL
+state["detail_id_input"] = "synthetic-case"
 client.logout()
 assert not client.is_authenticated()
+if sys.argv[1] == "after":
+    assert "detail_id_input" not in state
 print("Viewer login, refresh and local logout passed", sys.argv[1])
 PY
 }
@@ -85,7 +96,7 @@ check none
 docker exec -i "$app" /opt/dashboard/bin/python - <<'PY'
 import asyncio
 import httpx
-from tornado.websocket import websocket_connect
+from websockets.asyncio.client import connect
 
 async def check_dashboard():
     origin = "http://127.0.0.1:7860"
@@ -100,15 +111,16 @@ async def check_dashboard():
         assert (await client.get("/_stcore/health")).text == "ok"
         assert (await client.get("/api/v1/unknown")).status_code == 404
         assert (await client.post("/")).status_code == 403
-    ws = await websocket_connect("ws://127.0.0.1:7860/_stcore/stream",
-                                 subprotocols=["streamlit"], connect_timeout=5)
-    assert ws.selected_subprotocol == "streamlit"
-    ws.close()
+    async with connect(
+        "ws://127.0.0.1:7860/_stcore/stream",
+        subprotocols=["streamlit"], open_timeout=5, proxy=None,
+    ) as ws:
+        assert ws.subprotocol == "streamlit"
     print("Dashboard HTML, WebSocket and API routing passed")
 
 asyncio.run(check_dashboard())
 PY
-client_check "$incumbent" before
+client_check before
 docker exec -i "$app" python - exercise < "$repo/scripts/check_space_workflow.py"
 for dependency in redis database; do
   container="$redis"
@@ -118,6 +130,6 @@ for dependency in redis database; do
   docker start "$container" >/dev/null
   check none
 done
-client_check "$revision" after
+client_check after
 docker exec -i "$app" python - verify < "$repo/scripts/check_space_workflow.py"
 check none

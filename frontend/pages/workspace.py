@@ -65,7 +65,7 @@ except ApiError as exc:
 
 head = st.columns([1, 4])
 with head[0]:
-    if st.button("🔄 Refresh", use_container_width=True):
+    if st.button("🔄 Refresh", width="stretch"):
         st.rerun()
 st.caption(f"{board['total']:,} complaints in the system — Refresh to re-poll the pipeline.")
 
@@ -132,7 +132,7 @@ with left:
     )
     if st.button(
         "Enqueue for classification",
-        use_container_width=True,
+        width="stretch",
         disabled=not staff or board["pending"] == 0,
         help=DEMO_HINT if demo else None,
     ):
@@ -158,7 +158,7 @@ with right:
     )
     if st.button(
         "Enqueue for resolution",
-        use_container_width=True,
+        width="stretch",
         disabled=not staff or board["escalated"] == 0,
         help=DEMO_HINT if demo else None,
     ):

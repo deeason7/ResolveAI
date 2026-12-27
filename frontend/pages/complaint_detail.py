@@ -226,7 +226,7 @@ def _similar_panel(c: dict) -> None:
                 f"{hit['company'] or 'Unknown'} — {hit['product'] or 'no product'} · "
                 f"{SENTIMENT_BADGES.get(hit['sentiment'], '⚪ n/a')} · `{hit['status']}`"
             )
-            if opener.button("Open", key=f"open_{hit['id']}", use_container_width=True):
+            if opener.button("Open", key=f"open_{hit['id']}", width="stretch"):
                 _open_complaint(hit["id"])
             st.caption(hit["narrative_preview"] + "…")
             if hit["company_response"]:
@@ -263,7 +263,7 @@ def _guardrail_strip(res: dict) -> None:
             st.dataframe(
                 pd.DataFrame(res["guardrail_violations"])[["layer", "code", "message"]],
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
 
 
@@ -502,7 +502,7 @@ def _revision_history(c: dict, res: dict) -> None:
                 for revision in revisions
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
         comparison = {
             revision["version"]: revision for revision in revisions if revision["id"] != res["id"]

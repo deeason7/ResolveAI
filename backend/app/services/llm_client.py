@@ -19,6 +19,7 @@ from typing import Generic, TypeVar
 
 import httpx
 import instructor
+from instructor.core import InstructorRetryException
 from openai import APIConnectionError, APIError, APITimeoutError, OpenAI, RateLimitError
 from pydantic import BaseModel
 
@@ -27,14 +28,6 @@ from app.config import settings as default_settings
 from app.services.rate_limit import TokenBucketLimiter
 
 logger = logging.getLogger(__name__)
-
-try:  # instructor raises this once its validation retries are exhausted
-    from instructor.core import InstructorRetryException
-except Exception:  # pragma: no cover - import path moved across versions
-    try:
-        from instructor.exceptions import InstructorRetryException
-    except Exception:
-        InstructorRetryException = Exception  # type: ignore[assignment,misc]
 
 # Bound to BaseModel so every caller hands us a validatable schema.
 T = TypeVar("T", bound=BaseModel)

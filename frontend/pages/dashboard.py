@@ -87,7 +87,7 @@ def _sentiment_donut(df: pd.DataFrame, anchor: pd.Timestamp) -> None:
         color_discrete_map=SENTIMENT_COLORS,
     )
     fig.update_layout(margin=PLOT_MARGIN, height=320)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def _urgency_heatmap(breakdown: dict) -> None:
@@ -108,7 +108,7 @@ def _urgency_heatmap(breakdown: dict) -> None:
         color_continuous_scale="Reds",
     )
     fig.update_layout(margin=PLOT_MARGIN, height=360, coloraxis_showscale=False)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(f"Classified complaints only — {classified:,} of {total:,} in the top 10 products")
 
 
@@ -127,7 +127,7 @@ def _top_companies(risk: dict) -> None:
         hover_data=["avg_urgency", "urgent_count", "extreme_negative_count"],
     )
     fig.update_layout(margin=PLOT_MARGIN, height=360, xaxis_title=None, yaxis_title=None)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def _recent_activity() -> None:
@@ -142,7 +142,7 @@ def _recent_activity() -> None:
     st.dataframe(
         df,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         column_config={
             "created_at": st.column_config.DatetimeColumn("Received", format="MMM D, HH:mm"),
             "company": "Company",

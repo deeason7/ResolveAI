@@ -31,14 +31,16 @@ dedicated, short-lived AWS credentials file outside the checkout, with a
 `[default]` profile readable by the container user. Review provider cost and
 data handling first. The example sends a complaint to Bedrock and writes a
 label to the configured development database. Start the database and apply
-migrations beforehand.
+migrations beforehand. The one-off `labeling` service includes the Bedrock
+SDK and mounts the training directory. It is excluded from normal startup.
+Rebuild this target after backend or dependency changes.
 
 ```sh
 test -f "${LABEL_CREDENTIALS:?Set the dedicated credentials file}" &&
-  docker compose run --rm --no-deps \
+  docker compose run --rm --build --no-deps \
     --volume "$LABEL_CREDENTIALS:/run/label-credentials:ro" \
     --env AWS_SHARED_CREDENTIALS_FILE=/run/label-credentials \
-    --env PYTHONPATH=/app api python /fine_tuning/01_prepare_labels.py \
+    --env PYTHONPATH=/app labeling python /fine_tuning/01_prepare_labels.py \
     --provider bedrock --limit 1
 ```
 

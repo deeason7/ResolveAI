@@ -19,13 +19,46 @@ review the resulting lockfile diffs with the input changes.
 
 ```sh
 uv lock --project backend --python 3.11
+uv lock --check --project backend --python 3.11
 uv pip compile --quiet --universal --python-version 3.11 --generate-hashes \
   --no-annotate --no-header --output-file frontend/requirements.txt frontend/requirements.in
 ```
 
-The API and Space use `backend/uv.lock`. The Dashboard uses the generated,
-hash-checked `frontend/requirements.txt` in Docker and Streamlit Community Cloud.
-[Streamlit dependency discovery](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies)
+The backend images run `uv sync --locked`. The Space adds the `space` extra.
+The [one-off labeling target](deployment.md#local-access-and-labeling) adds
+the Bedrock SDK. The test environment includes that extra. Training and
+model conversion use a separate environment.
+
+Both dashboard images use a clean Python 3.11 environment, prebuilt wheels
+and the hashes in `frontend/requirements.txt`. CI regenerates this file
+and checks the diff. Streamlit Community Cloud also reads the
+[dashboard requirements](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies).
+
+### Updating release inputs
+
+- Change a direct requirement in its input file. To update a transitive
+  package deliberately, add `--upgrade-package NAME` to the relevant lock
+  command. Review added and removed dependencies, supported Python versions,
+  licenses and published advisories before running the suites.
+- Run `uv audit --project backend --locked` for the backend. This
+  [preview command](https://docs.astral.sh/uv/reference/cli/#uv-audit)
+  queries an external advisory service. Check the dashboard pins separately.
+  Record the lookup date, affected versions and any open findings. A match
+  identifies a dependency that needs review.
+- For a Python or uv image update, inspect the upstream multi-platform
+  manifest with `docker buildx imagetools inspect IMAGE:TAG`. Verify Linux
+  amd64 and arm64 support, then update the [index digest](https://docs.docker.com/build/building/best-practices/#pin-base-image-versions)
+  in all three Dockerfiles. Keep the uv version in CI in sync. OS packages
+  installed during the build can still change.
+- Verify the release commit in the upstream repository before updating an
+  [action reference](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions)
+  or a Ruff hook. Pin the full commit and keep the release comment current.
+  For Ruff, update the development requirement, the backend lock and the
+  hook together. Check the changed files with both hooks in a clean checkout.
+- Rebuild the API, labeling, dashboard and Space images. Run the database
+  suite, offline dashboard tests and Space drill below. A change to the
+  embedding stack also needs a comparison with the same model and sample
+  inputs before reusing an existing vector index.
 
 ## Disposable PostgreSQL
 
@@ -104,16 +137,22 @@ docker build -t resolveai-entry-test frontend
 docker run --rm --network none -v "$PWD/frontend/tests:/app/tests:ro" resolveai-entry-test python -m unittest discover -s tests -v
 ```
 
-The suite uses Streamlit AppTest with simulated HTTP responses and a virtual
-clock. It checks a delayed wake, persistent outage, explicit retry, unsupported
-API version, malformed access settings and ambiguous login timeout. It does
-not measure provider startup time or browser rendering.
+Streamlit AppTest uses simulated HTTP responses and a virtual clock to check
+a delayed wake, persistent outage, explicit retry, unsupported API version,
+malformed access settings and ambiguous login timeout. It also renders the
+dashboard charts and graph, changes the graph center and follows a staff
+logout into a viewer session. The detail page must open empty without
+requesting the previous case. Verify actual browser behavior separately.
 
 ## Deployment verification
 
 The reusable [CI workflow](../.github/workflows/ci.yml) covers lint, unit and
-PostgreSQL tests, Compose builds for `api` and `frontend`, and the root Space
-image build. The Space job checks the packaged revision and starts the real
+PostgreSQL tests, Compose builds for `api`, `labeling` and `frontend`, and the
+root Space image build. [Image checks](../scripts/check_image_contents.py)
+run offline as the runtime user. They inspect copied files, import the
+installed libraries, check for misplaced tools and compare each dashboard
+environment with its platform-specific lock entries.
+The Space job checks the packaged revision and starts the real
 supervisor on an internal Docker network with disposable PostgreSQL and Redis.
 
 From the repository root with a clean checkout and current `origin/main`:
@@ -130,7 +169,8 @@ using the [cold-start procedure](deployment-free.md#cold-starts-and-stalled-jobs
 The fixture provisions a viewer and an analyst with public registration
 disabled. The incumbent and candidate clients both check that registration
 returns HTTP 403. They sign in as the viewer, try a denied complaint
-submission, refresh the session and sign out.
+submission, refresh the session and sign out. The second client comes
+directly from the Space image. Its logout must also clear the selected case.
 
 The [staff check](../scripts/check_space_workflow.py) holds a case lock
 while the worker claims a new complaint. It stops the worker mid-job,

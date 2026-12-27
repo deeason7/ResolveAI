@@ -102,6 +102,15 @@ services:
       timeout: 5s
       retries: 5
 
+  labeling:
+    profiles: ["labeling"]
+    build:
+      context: ./backend
+      target: labeling
+    env_file: .env
+    volumes:
+      - ./fine_tuning:/fine_tuning
+
   classification-worker:
     build:
       context: ./backend

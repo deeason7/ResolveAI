@@ -9,20 +9,22 @@ on:
   # deploy.yml calls this before it ships a tag — same gate, one definition.
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
-      # Pinned exact: setup-uv stopped publishing floating major tags after v7,
-      # so @v10 doesn't resolve. Exact pins are the safer choice for a
-      # third-party action anyway — a floating tag can be moved under you.
-      - uses: astral-sh/setup-uv@v10.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.7"
 
@@ -48,14 +50,22 @@ jobs:
         run: uv run --no-sync pytest tests/ -q
 
   docker-build:
-    # Builds the API and dashboard images used by Compose.
+    # Verify the serving images and the opt-in labeling target separately.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Provide an env file (compose validates its presence)
         run: cp .env.example .env
       - name: Build images
-        run: docker compose --project-name resolveai build api frontend
+        run: docker compose --project-name resolveai --profile labeling build api frontend labeling
+      - name: Check installed packages and copied files
+        run: |
+          for role in api frontend labeling; do
+            docker run --rm -i --network none --entrypoint python "resolveai-$role" \
+              -B - "$role" < scripts/check_image_contents.py
+          done
       - name: Test dashboard startup without network access
         run: |
           docker run --rm --network none \
@@ -65,11 +75,10 @@ jobs:
   space-image-build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Build the Space image from the root Dockerfile
         run: |
@@ -77,14 +86,19 @@ jobs:
           docker build --build-arg BUILD_REVISION="$revision" --tag resolveai-space:ci .
           test "$(docker run --rm --entrypoint cat resolveai-space:ci /app/BUILD_REVISION)" = "$revision"
 
+      - name: Check the Space API and dashboard environments
+        run: |
+          docker run --rm -i --network none --entrypoint python resolveai-space:ci \
+            -B - space < scripts/check_image_contents.py
+          docker run --rm -i --network none --entrypoint /opt/dashboard/bin/python resolveai-space:ci \
+            -B - space-dashboard < scripts/check_image_contents.py
+
       - name: Exercise both clients, dependency recovery and supervisor restart
         run: bash scripts/check_space_runtime.sh resolveai-space:ci origin/main
 
   postgres-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
     services:
       postgres:
         # Matches the currently supported Compose database image.
@@ -101,11 +115,13 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      - uses: astral-sh/setup-uv@v10.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.7"
       - name: Install backend with dev tools

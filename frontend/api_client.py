@@ -252,22 +252,11 @@ def current_user() -> dict | None:
 
 
 def clear_session() -> None:
-    # "tour_step" belongs to tour.py — popped here so a demo logout fully
-    # resets the guided tour (importing tour would be circular).
-    for key in (
-        _TOKEN_KEY,
-        _USER_KEY,
-        _DEMO_KEY,
-        "tour_step",
-        "review_draft_snapshot",
-        "manual_response_editor",
-        "prepared_response_export",
-        "intake_saved_case_id",
-        "manual_triage_snapshot",
-        "pending_job_requests",
-    ):
-        st.session_state.pop(key, None)
-    client = st.session_state.pop(_CLIENT_KEY, None)
+    """Disconnect the transport and discard state belonging to the previous account."""
+    client = st.session_state.get(_CLIENT_KEY)
+    # Streamlit can retain keyed widgets across reruns. A list of known keys
+    # misses page handoffs, the selected case and newly added form fields.
+    st.session_state.clear()
     if client is not None:
         client.close()
 

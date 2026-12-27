@@ -1,10 +1,14 @@
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
 WORKDIR /app
 
-# Deps layer — cached unless requirements.txt changes
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /bin/uv
+ENV UV_PYTHON_DOWNLOADS=never PATH=/opt/dashboard/bin:$PATH
+
 COPY requirements.txt .
-RUN pip install --no-cache-dir --require-hashes -r requirements.txt
+RUN uv venv --no-cache --python /usr/local/bin/python3.11 /opt/dashboard \
+    && uv pip sync --no-cache --no-build --strict --require-hashes \
+        --python /opt/dashboard/bin/python requirements.txt
 
 COPY . .
 

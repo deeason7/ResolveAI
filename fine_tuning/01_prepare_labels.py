@@ -45,7 +45,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-# Bootstrap so `app.*` is importable both inside the api container
+# Bootstrap so `app.*` is importable both inside the labeling container
 # (where /app is the backend root) and from a host venv (where backend/
 # sits next to fine_tuning/).
 _BACKEND_DIR = Path("/app")
@@ -231,8 +231,8 @@ def _make_client(provider: str):
             import boto3
         except ImportError:
             log.critical(
-                "boto3 not installed. Rebuild the api image after the latest "
-                "pyproject.toml change (`docker compose build api`)."
+                "Bedrock needs the labeling extra. Use the labeling service "
+                "or install the backend with --extra labeling."
             )
             sys.exit(2)
         # The labeling container supplies credentials through the SDK provider chain.
@@ -369,7 +369,9 @@ def _extract_output_tokens(raw, provider: str) -> int | None:
         return None
     if isinstance(usage, dict):
         return usage.get("outputTokens") or usage.get("completion_tokens")
-    return getattr(usage, "outputTokens", None) or getattr(usage, "completion_tokens", None)
+    return getattr(usage, "outputTokens", None) or getattr(
+        usage, "completion_tokens", None
+    )
 
 
 _jsonl_lock = asyncio.Lock()
@@ -580,7 +582,9 @@ def _parse_args() -> argparse.Namespace:
     )
     args = p.parse_args()
     if args.model is None:
-        args.model = BEDROCK_DEFAULT_MODEL if args.provider == "bedrock" else GROQ_DEFAULT_MODEL
+        args.model = (
+            BEDROCK_DEFAULT_MODEL if args.provider == "bedrock" else GROQ_DEFAULT_MODEL
+        )
     if args.concurrency is None:
         args.concurrency = DEFAULT_CONCURRENCY_BY_PROVIDER[args.provider]
     return args

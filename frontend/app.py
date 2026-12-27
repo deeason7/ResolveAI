@@ -12,11 +12,9 @@ any page body executes, and the top nav is only drawn when authenticated, so
 nothing leaks to anonymous visitors. (Sign in on a deep link and you land back
 on that page.)
 
-Navigation is a custom TOP bar, not the sidebar. Streamlit 1.41 has no native
-position="top", so we pass position="hidden" to suppress the built-in sidebar
-nav and render a horizontal row of st.page_link in its place. Page links and the
-account menu both live on top; the sidebar holds only the optional, collapsed
-"Under the hood" engineering panel.
+The custom top bar puts page links and the account menu in one row. We use
+position="hidden" to suppress the built-in navigation and reserve the
+sidebar for the optional "Under the hood" engineering panel.
 """
 
 from __future__ import annotations
@@ -57,10 +55,10 @@ _NAV = [
 def _account_popover() -> None:
     """Account/demo controls, tucked into the top bar's right cell."""
     demo = api_client.is_demo()
-    with st.popover("👀 Demo" if demo else "👤 Account", use_container_width=True):
+    with st.popover("👀 Demo" if demo else "👤 Account", width="stretch"):
         if demo:
             st.caption("**Demo mode** — read-only guided tour")
-            if st.button("🧭 Restart tour", use_container_width=True):
+            if st.button("🧭 Restart tour", width="stretch"):
                 tour.restart()
                 st.switch_page("pages/dashboard.py")
             signout_label = "Exit demo"
@@ -68,7 +66,7 @@ def _account_popover() -> None:
             user = api_client.current_user() or {}
             st.caption(f"Signed in as **{user.get('full_name', 'unknown')}**")
             signout_label = "Sign out"
-        if st.button(signout_label, use_container_width=True):
+        if st.button(signout_label, width="stretch"):
             api_client.logout()
             st.rerun()
 
@@ -82,7 +80,7 @@ def _top_nav() -> None:
         cols = st.columns(len(links) + 1, vertical_alignment="center")
         for col, (path, _title, label, icon) in zip(cols[:-1], links, strict=True):
             with col:
-                st.page_link(path, label=label, icon=icon, use_container_width=True)
+                st.page_link(path, label=label, icon=icon, width="stretch")
         with cols[-1]:
             _account_popover()
 
