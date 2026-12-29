@@ -281,7 +281,7 @@ async def similar_complaints(
     filters = {"product": product} if product else None
     try:
         vector = await asyncio.to_thread(embed_text, complaint.narrative)
-        store = get_default_store()
+        store = await asyncio.to_thread(get_default_store)
         hits = await asyncio.to_thread(store.search_similar, vector, filters, limit + 1)
     except Exception:
         # The detail page still works without this panel — degrade to 503

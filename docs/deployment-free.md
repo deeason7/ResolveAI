@@ -69,7 +69,9 @@ Create each service, then collect its connection details into a local
 - **Upstash** → use the `rediss://` URL for TLS. Redis serves authentication
   and request limits. PostgreSQL owns the job queue.
 - **Qdrant Cloud** → copy the cluster URL into `QDRANT_URL` and the key into
-  `QDRANT_API_KEY`.
+  `QDRANT_API_KEY`. Keep `QDRANT_COLLECTION` at its default for an existing
+  installation until you have verified a
+  [separate replacement](jobs.md#building-a-replacement-vector-collection).
 - **Neo4j Aura** → save the generated password and `neo4j+s://` URI. Set
   `NEO4J_DATABASE` to the database name shown for the instance. Verify the
   target supports `apoc.path.subgraphAll` for graph traversal.

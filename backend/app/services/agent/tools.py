@@ -66,10 +66,10 @@ async def search_precedents(
     read with ``.get`` because two payload vintages coexist in the collection (see
     :class:`PrecedentResult`); a missing key degrades to a blank/None, never a KeyError.
     """
-    store = vector_store or get_default_store()
     if not inp.complaint_text or not inp.complaint_text.strip():
         return []  # embed_text raises on empty; nothing to search for anyway
 
+    store = vector_store or await asyncio.to_thread(get_default_store)
     vector = await asyncio.to_thread(embed_text, inp.complaint_text)
     filters = {"product": inp.product} if inp.product else None
     hits = await asyncio.to_thread(store.search_similar, vector, filters, inp.limit)

@@ -32,6 +32,7 @@ os.environ.update(
     QDRANT_HOST="127.0.0.1",
     QDRANT_PORT="1",
     QDRANT_API_KEY="",
+    QDRANT_COLLECTION="complaint_embeddings",
     OLLAMA_BASE_URL="http://127.0.0.1:1",
     GROQ_API_KEY="",
     OPENAI_API_KEY="",

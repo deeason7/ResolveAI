@@ -251,7 +251,7 @@ async def main() -> None:
     llm_client = get_llm_client()
     worker = ResolutionWorker(
         llm_client=llm_client,
-        vector_store=get_default_store(),
+        vector_store=await asyncio.to_thread(get_default_store),
         graph_store=get_default_graph_store(),
         guardrails=GuardrailEngine(llm_client=llm_client),
     )

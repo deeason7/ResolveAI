@@ -1,6 +1,6 @@
 """
-Backfill the Qdrant `complaint_embeddings` collection from the complaints
-table in Postgres.
+Backfill the configured Qdrant collection from Postgres or build a separate
+replacement with --new-collection. Serving configuration stays unchanged.
 
 Strategy:
   1. Stream complaints from Postgres in chunks (server-side cursor) so RAM
@@ -15,6 +15,7 @@ Usage (inside the api container):
     PYTHONPATH=/app python /scripts/populate_vector_db.py
     PYTHONPATH=/app python /scripts/populate_vector_db.py --limit 1000
     PYTHONPATH=/app python /scripts/populate_vector_db.py --chunk-size 512
+    PYTHONPATH=/app python /scripts/populate_vector_db.py --new-collection complaint_embeddings_v2
 
 Use a migrated database with the jobs table. Pause case changes and index
 workers during a backfill. Qdrant accepts the last write for each complaint,
@@ -45,7 +46,12 @@ from app.database import AsyncSessionLocal  # noqa: E402
 from app.models.complaint import Complaint  # noqa: E402
 from app.services.embedder import embed_batch  # noqa: E402
 from app.services.vector_payload import vector_input_query, vector_payload  # noqa: E402
-from app.services.vector_store import ComplaintPoint, get_default_store  # noqa: E402
+from app.services.vector_store import (  # noqa: E402
+    ComplaintPoint,
+    VectorStore,
+    create_replacement_store,
+    get_default_store,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,7 +67,9 @@ VectorInput = tuple[Complaint, dict | None]
 
 async def _process_chunk(
     rows: list[VectorInput],
-    store,
+    store: VectorStore,
+    *,
+    verify: bool = False,
 ) -> tuple[int, int]:
     """Embed + upsert one chunk. Returns (embedded, skipped)."""
     valid = [(case, payload) for case, payload in rows if case.narrative.strip()]
@@ -83,13 +91,32 @@ async def _process_chunk(
         for (r, payload), v in zip(valid, vectors, strict=True)
     ]
     await asyncio.to_thread(store.upsert_batch, points)
+    if verify:
+        await asyncio.to_thread(store.verify_payloads, points)
     return len(valid), skipped
 
 
-async def populate(chunk_size: int, limit: int | None) -> None:
+async def populate(
+    chunk_size: int, limit: int | None, *, new_collection: str | None = None
+) -> None:
     if not 1 <= chunk_size <= MAX_CHUNK_SIZE:
         raise ValueError(f"chunk_size must be between 1 and {MAX_CHUNK_SIZE}")
-    store = await asyncio.to_thread(get_default_store)
+    if new_collection is None:
+        store = await asyncio.to_thread(get_default_store)
+        await _populate(store, chunk_size, limit, verify=False)
+        return
+    if limit is not None:
+        raise ValueError("A replacement must cover the full source. Remove --limit")
+    store = await asyncio.to_thread(create_replacement_store, new_collection)
+    try:
+        await _populate(store, chunk_size, None, verify=True)
+    finally:
+        await asyncio.to_thread(store.client.close)
+
+
+async def _populate(
+    store: VectorStore, chunk_size: int, limit: int | None, *, verify: bool
+) -> None:
     log.info(
         "starting backfill into collection=%s (chunk_size=%d, limit=%s)",
         store.collection_name,
@@ -101,7 +128,6 @@ async def populate(chunk_size: int, limit: int | None) -> None:
     total_embedded = 0
     total_skipped = 0
     chunks = 0
-    chunk: list[VectorInput] = []
 
     async with AsyncSessionLocal() as session:
         stmt = vector_input_query().order_by(Complaint.id)
@@ -110,40 +136,24 @@ async def populate(chunk_size: int, limit: int | None) -> None:
         stmt = stmt.execution_options(yield_per=chunk_size)
 
         result = await session.stream(stmt)
-        async for case, metadata in result:
-            chunk.append((case, metadata))
-            if len(chunk) >= chunk_size:
-                embedded, skipped = await _process_chunk(chunk, store)
-                total_embedded += embedded
-                total_skipped += skipped
-                chunks += 1
-                elapsed = time.monotonic() - started
-                rate = total_embedded / elapsed if elapsed else 0
-                log.info(
-                    "chunk %d: embedded=%d skipped=%d total=%d elapsed=%.1fs rate=%.0f/s",
-                    chunks,
-                    embedded,
-                    skipped,
-                    total_embedded,
-                    elapsed,
-                    rate,
-                )
-                chunk = []
-
-        if chunk:
-            embedded, skipped = await _process_chunk(chunk, store)
+        async for batch in result.partitions(chunk_size):
+            chunk = [(case, metadata) for case, metadata in batch]
+            embedded, skipped = await _process_chunk(chunk, store, verify=verify)
             total_embedded += embedded
             total_skipped += skipped
             chunks += 1
             log.info(
-                "final chunk %d: embedded=%d skipped=%d",
+                "chunk %d embedded=%d skipped=%d total=%d",
                 chunks,
                 embedded,
                 skipped,
+                total_embedded,
             )
 
     elapsed = time.monotonic() - started
     final_count = await asyncio.to_thread(store.collection_count)
+    if verify and (not total_embedded or final_count != total_embedded):
+        raise RuntimeError("Replacement must have exactly one point per eligible complaint")
     log.info(
         "done: embedded=%d skipped=%d chunks=%d in %.1fs (%.0f rows/s); collection now has %d points",
         total_embedded,
@@ -156,7 +166,9 @@ async def populate(chunk_size: int, limit: int | None) -> None:
 
 
 def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Backfill Qdrant from the complaints table.")
+    p = argparse.ArgumentParser(
+        description="Backfill Qdrant from the complaints table.", allow_abbrev=False
+    )
     p.add_argument(
         "--chunk-size",
         type=int,
@@ -169,12 +181,18 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help="Process at most this many rows. Default: all.",
     )
+    p.add_argument(
+        "--new-collection",
+        help="Create and verify a separate complaint_embeddings_<suffix> collection. Requires a full build.",
+    )
     return p.parse_args()
 
 
 def main() -> None:
     args = _parse_args()
-    asyncio.run(populate(chunk_size=args.chunk_size, limit=args.limit))
+    asyncio.run(
+        populate(chunk_size=args.chunk_size, limit=args.limit, new_collection=args.new_collection)
+    )
 
 
 if __name__ == "__main__":

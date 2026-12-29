@@ -78,6 +78,49 @@ requires reconciliation. Legacy aggregate baselines and taxonomy corrections
 need a canonical rebuild; receipts do not repair historical over-counts. Neither
 derived store is authoritative for review or case state.
 
+### Building a replacement vector collection
+
+The API, agent and workers read `QDRANT_COLLECTION` on process startup.
+The default is `complaint_embeddings`. The ordinary backfill writes to the
+configured collection and leaves unrelated points in place. Use a separate
+collection for a clean rebuild and retain the previous one for rollback.
+
+1. Check available disk, memory and quota for both collections, including
+   temporary segments during indexing. Verify a recoverable PostgreSQL backup,
+   the approved model revision, the destination cluster and the data allowed
+   there. Embeddings and entities can contain sensitive information even when
+   no preview is stored.
+2. Stop imports and case changes. Drain active index work and pause writers,
+   including any managed worker. Keep the current serving name in the build
+   environment. From `backend/`, with the intended database and cluster
+   configured, choose an unused name and run a full build.
+
+   ```sh
+   .venv/bin/python ../scripts/populate_vector_db.py --new-collection complaint_embeddings_v2
+   ```
+
+3. The command rejects the current and original names, an occupied target and
+   `--limit`. It creates a product keyword index for filtered search, checks
+   IDs and payloads after each batch and requires a nonzero exact point count
+   equal to the number of nonblank narratives. Source writes must stay paused
+   because a change after verification can make a point stale.
+4. Confirm successful completion and a healthy optimizer. Test product-filtered
+   and unfiltered queries using fresh embeddings. Check input revisions, query
+   case exclusion on the similarity route, public previews and staff privacy.
+   A failed build can leave a partially filled target. Keep it out of service,
+   investigate the error and use a fresh name for the retry. The command
+   never changes routing or deletes collections.
+5. To switch, set `QDRANT_COLLECTION` to the verified name on every API and
+   worker process and restart them. Check similarity results and worker
+   routing before resuming writes. A versioned target must exist, be populated
+   and support the expected vector configuration. The startup checks cannot
+   establish that a build finished. Retain its validation evidence.
+
+For rollback, pause writes, restore the previous collection name everywhere,
+restart the affected processes and recheck the same searches. Reconcile
+changes made since the switch against current PostgreSQL input revisions.
+Retire the unused collection only after the rollback window closes.
+
 ### Historical graph snapshots
 
 For a historical dashboard, set `GRAPH_MODE=snapshot` on the seeder, API

@@ -7,10 +7,17 @@ docker-compose.yml, so no .env file ships in the container image.
 """
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_QDRANT_COLLECTION = "complaint_embeddings"
+# Keep complaint rebuilds in their own namespace on shared clusters.
+ComplaintCollection = Annotated[
+    str,
+    Field(pattern=rf"^{DEFAULT_QDRANT_COLLECTION}(_[a-zA-Z0-9][a-zA-Z0-9_-]*)?$", max_length=128),
+]
 
 
 class Settings(BaseSettings):
@@ -80,6 +87,7 @@ class Settings(BaseSettings):
     # + qdrant_api_key to use a hosted cluster. Empty url keeps the host/port path.
     qdrant_url: str = ""
     qdrant_api_key: str = ""
+    qdrant_collection: ComplaintCollection = DEFAULT_QDRANT_COLLECTION
 
     # Neo4j
     neo4j_uri: str
