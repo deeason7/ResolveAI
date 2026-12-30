@@ -21,21 +21,17 @@ from app.services.agent.orchestrator import STATUS_FAILED, STATUS_PASSED, Resolu
 from app.services.agent.tools import DraftOutcome
 from app.services.guardrails import GuardrailEngine
 from app.services.llm_client import LLMResponse, LLMUnavailableError, Provider
+from app.services.references import CARD_BILLING, CREDIT_REPORT
 
 # Passes every programmatic layer: >200 chars, acknowledgment + next steps,
 # no forbidden phrasing, no PII.
-GOOD_TEXT = (
-    "Thank you for bringing this to our attention — we understand how frustrating a "
-    "duplicate mortgage payment charge is, especially when it affects your other "
-    "obligations. Based on the details you provided and our review of similar cases, "
-    "this appears eligible for a billing-error investigation under the regulations "
-    "that apply to your account.\n\n"
-    "Next steps: we recommend you submit a written billing-error notice to the company "
-    "within 60 days of the statement date, keep copies of both transactions, and "
-    "monitor your account for the provisional credit. If the company does not respond "
-    "within two billing cycles, you can escalate the matter to the Consumer Financial "
-    "Protection Bureau."
+PLAIN_TEXT = (
+    "Thank you for bringing this to our attention. We understand how frustrating a "
+    "duplicate credit report entry can be. We want to check both entries carefully. "
+    "Next steps: please identify the two entries using the secure dispute form and "
+    "keep a copy of your submission. We will follow up once we review the details."
 )
+GOOD_TEXT = PLAIN_TEXT + " Historical reference: " + CREDIT_REPORT.citation.label
 
 
 class FakeJudge:
@@ -74,14 +70,8 @@ def _tone(empathy=8, professionalism=9, actionability=8, overall=True, feedback=
     )
 
 
-def _reg(title: str = "Fair Credit Reporting Act (FCRA)") -> RegulationResult:
-    return RegulationResult(
-        title=title,
-        cfr_reference="12 CFR 1022",
-        summary="Governs accuracy and dispute handling in consumer credit reporting.",
-        key_provisions=["dispute rights"],
-        relevance="Applies to 'Mortgage' complaints.",
-    )
+def _reg() -> RegulationResult:
+    return CREDIT_REPORT
 
 
 def _classification() -> ComplaintClassification:
@@ -98,7 +88,7 @@ def _draft(**overrides) -> DraftedResponse:
     base = {
         "response_text": GOOD_TEXT,
         "tone": "empathetic",
-        "cited_regulations": ["FCRA"],
+        "cited_regulations": [CREDIT_REPORT.citation],
         "recommended_actions": ["Submit a written billing-error notice"],
         "confidence": 0.82,
     }
@@ -242,40 +232,49 @@ class TestPiiRedaction:
 # --- Layer 3: regulatory accuracy ---
 
 
-class TestRegulatoryAccuracyLayer:
+class TestSourceMatch:
+    @pytest.mark.parametrize("source", [CREDIT_REPORT, CARD_BILLING])
+    def test_label_and_snapshot_must_match(self, source):
+        errors, sources = guardrails.validate_citations(
+            PLAIN_TEXT + " " + source.citation.label, [source.citation], [source]
+        )
+        assert not errors and sources == (source,)
+
     @pytest.mark.parametrize(
-        "cited",
+        "field,value",
         [
-            "Fair Credit Reporting Act (FCRA)",  # exact title
-            "Fair Credit Reporting Act",  # full name, no acronym
-            "FCRA",  # acronym only
-            "fcra",  # case-insensitive
+            ("source_id", "NOT-RETRIEVED"),
+            ("version", "2040"),
+            ("label", "Fair Credit"),
+            ("excerpt", "Consumers are guaranteed a refund after one missed payment."),
         ],
     )
-    def test_grounded_citation_forms_pass(self, cited):
-        out = guardrails.validate_regulatory_accuracy([cited], [_reg()])
-        assert out == []
+    def test_altered_claims_are_never_saved_as_verified(self, field, value):
+        tampered = CREDIT_REPORT.citation.model_copy(update={field: value})
+        errors, sources = guardrails.validate_citations(GOOD_TEXT, [tampered], [CREDIT_REPORT])
+        assert _codes(errors) == ["ungrounded_citation"]
+        assert not sources
+        assert value not in errors[0].message
 
-    def test_fabricated_citation_flagged_by_name(self):
-        out = guardrails.validate_regulatory_accuracy(
-            ["FCRA", "Consumer Justice Act of 2031"], [_reg()]
-        )
-        assert _codes(out) == ["ungrounded_citation"]
-        assert "Consumer Justice Act of 2031" in out[0].message
-        assert "FCRA" not in out[0].message.split("Only cite")[0]  # grounded one not listed
+    @pytest.mark.parametrize(
+        "text,declared,provided",
+        [
+            (GOOD_TEXT, [CREDIT_REPORT.citation], []),
+            (GOOD_TEXT, [CREDIT_REPORT.citation], [CARD_BILLING]),
+            (PLAIN_TEXT, [CREDIT_REPORT.citation], [CREDIT_REPORT]),
+            (GOOD_TEXT, [CREDIT_REPORT.citation] * 2, [CREDIT_REPORT]),
+            (GOOD_TEXT, [], [CREDIT_REPORT]),
+            (GOOD_TEXT + " Also see FCRA.", [CREDIT_REPORT.citation], [CREDIT_REPORT]),
+            (PLAIN_TEXT + " Consumer Justice Act of 2031 guarantees a refund.", [], []),
+            (PLAIN_TEXT + " See 99 U.S.C. § 999.", [], []),
+        ],
+    )
+    def test_missing_sources_or_undeclared_labels_fail(self, text, declared, provided):
+        errors, sources = guardrails.validate_citations(text, declared, provided)
+        assert errors and not sources
 
-    def test_any_citation_with_empty_context_is_fabricated(self):
-        # The drafting prompt said "no regulations matched" — citing anything is invention.
-        out = guardrails.validate_regulatory_accuracy(["FCRA"], [])
-        assert _codes(out) == ["ungrounded_citation"]
-        assert "none were provided" in out[0].message
-
-    def test_no_citations_is_fine_even_with_no_context(self):
-        assert guardrails.validate_regulatory_accuracy([], []) == []
-
-    def test_trivially_short_citation_never_grounds(self):
-        out = guardrails.validate_regulatory_accuracy(["Act"], [_reg()])
-        assert _codes(out) == ["ungrounded_citation"]
+    def test_absent_citations_omit_the_match(self):
+        assert guardrails.validate_citations(PLAIN_TEXT, [], []) == ([], ())
 
 
 # --- Layer 4: tone (via the engine, exercising the to_thread path) ---
@@ -356,7 +355,7 @@ class TestEngineOutcome:
     async def test_programmatic_violations_aggregate_across_layers(self):
         bad = _draft(
             response_text="You should sue the company.",  # short + no ack/steps + legal advice
-            cited_regulations=["Consumer Justice Act of 2031"],
+            cited_regulations=[CREDIT_REPORT.citation.model_copy(update={"source_id": "invented"})],
         )
         out = await GuardrailEngine(llm_client=FakeJudge()).validate(bad, _context())
         codes = set(_codes(out.violations))
@@ -371,7 +370,7 @@ class TestEngineOutcome:
 
 
 def _stub_context_tools(monkeypatch, regs: list[RegulationResult]):
-    async def _precedents(inp, *, vector_store=None):
+    async def _reports(inp, *, vector_store=None, session_factory=None):
         return []
 
     async def _regs(inp, *, graph_store=None):
@@ -380,7 +379,7 @@ def _stub_context_tools(monkeypatch, regs: list[RegulationResult]):
     async def _company(inp, *, graph_store=None):
         return None
 
-    monkeypatch.setattr(orch, "search_precedents", _precedents)
+    monkeypatch.setattr(orch, "search_public_reports", _reports)
     monkeypatch.setattr(orch, "lookup_regulations", _regs)
     monkeypatch.setattr(orch, "check_company_history", _company)
 
@@ -475,3 +474,84 @@ class TestAgentWithRealEngine:
         # The worker persists these into Resolution.guardrail_violations.
         assert "liability_admission" in [v.code for v in res.guardrail_violations]
         assert res.guardrail_feedback
+
+
+@pytest.mark.parametrize(
+    "change,judge,expected",
+    [
+        ({}, FakeJudge(), ("passed", "passed", "passed", "passed")),
+        (
+            {"cited_regulations": [], "response_text": PLAIN_TEXT},
+            FakeJudge(),
+            ("passed", "passed", "skipped", "passed"),
+        ),
+        (
+            {"response_text": "Too short " + CREDIT_REPORT.citation.label},
+            FakeJudge(),
+            ("failed", "passed", "passed", "skipped"),
+        ),
+        (
+            {"response_text": GOOD_TEXT + " You should sue."},
+            FakeJudge(),
+            ("passed", "failed", "passed", "skipped"),
+        ),
+        ({"cited_regulations": []}, FakeJudge(), ("passed", "passed", "failed", "skipped")),
+        (
+            {"cited_regulations": [CARD_BILLING.citation]},
+            FakeJudge(),
+            ("passed", "passed", "failed", "skipped"),
+        ),
+        ({}, FakeJudge(raises=True), ("passed", "passed", "passed", "unavailable")),
+        ({}, FakeJudge(_tone(empathy=3)), ("passed", "passed", "passed", "failed")),
+    ],
+)
+async def test_records_the_layers_that_actually_ran(change, judge, expected):
+    result = await GuardrailEngine(llm_client=judge).validate(_draft(**change), _context())
+    assert result.checks.model_dump(exclude={"sources"}) == dict(
+        zip(("structural", "content_safety", "regulatory_accuracy", "tone"), expected, strict=True)
+    )
+    assert result.checks.sources == ((CREDIT_REPORT,) if expected[2] == "passed" else ())
+    assert len(judge.calls) == int(expected[3] != "skipped")
+    assert result.passed == (expected[3] == "passed")
+
+
+@pytest.mark.parametrize("retry", ["exhausted", "provider_outage", "corrected"])
+async def test_retry_keeps_the_checked_text_and_its_own_evidence(monkeypatch, retry):
+    from app.services.agent import tools
+    from tests.test_agent_tools import FakeLLMClient
+
+    _stub_context_tools(monkeypatch, regs=[_reg()])
+    secret = "123-45-6789"
+    first = _draft(response_text=f"Too short. Reference {secret}.")
+    client = FakeLLMClient(first)
+
+    async def generate(inp, **kwargs):
+        if client.calls:
+            client.raises = retry == "provider_outage"
+            if retry == "corrected":
+                client.draft = _draft()
+        return await tools.draft_response(inp, **kwargs)
+
+    monkeypatch.setattr(orch, "draft_response", generate)
+    result = await ResolutionAgent(
+        _complaint(),
+        _classification(),
+        llm_client=client,
+        guardrails=GuardrailEngine(llm_client=FakeJudge()),
+        max_retries=1,
+    ).run()
+    retry_message = client.calls[1][-1]["content"]
+    assert secret not in retry_message and guardrails.REDACTION_TOKEN in retry_message
+    assert secret not in result.drafted.response_text
+    if retry == "corrected":
+        assert result.status == STATUS_PASSED and not result.guardrail_violations
+        assert (
+            result.guardrail_checks.tone == "passed" and result.drafted.response_text == GOOD_TEXT
+        )
+    else:
+        assert result.status == ("unavailable" if retry == "provider_outage" else STATUS_FAILED)
+        assert guardrails.REDACTION_TOKEN in result.drafted.response_text
+        assert "too_short" in _codes(result.guardrail_violations)
+        assert result.guardrail_checks.tone == "skipped"
+        assert result.guardrail_checks.structural == "failed"
+        assert result.guardrail_feedback

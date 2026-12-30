@@ -59,22 +59,18 @@ class GraphStore:
     # --- Reads ---
 
     async def get_company_profile(self, company_name: str) -> CompanyProfile | None:
-        """Risk view for one company: counts, risk score, violations, product mix.
+        """Complaint counts and product mix for one company.
 
         Returns None if the company isn't in the graph.
         """
         rows = await self._run(
             """
             MATCH (c:Company {name: $company_name})
-            OPTIONAL MATCH (c)-[:VIOLATED]->(reg:Regulation)
-            WITH c, collect(DISTINCT reg.title) AS violations
             OPTIONAL MATCH (c)-[h:HAS_COMPLAINTS_ABOUT]->(p:Product)
-            WITH c, violations, p, h ORDER BY h.count DESC
+            WITH c, p, h ORDER BY h.count DESC
             RETURN c.name AS name,
                    c.total_complaints AS total_complaints,
                    c.resolveai_snapshot AS snapshot_at,
-                   c.risk_score AS risk_score,
-                   violations AS violations,
                    collect(
                      CASE WHEN p IS NULL THEN null
                      ELSE {product: p.name, count: h.count} END
@@ -89,8 +85,6 @@ class GraphStore:
             name=row["name"],
             snapshot_at=row.get("snapshot_at"),
             total_complaints=row.get("total_complaints") or 0,
-            risk_score=row.get("risk_score"),
-            violations=row.get("violations") or [],
             product_breakdown=[
                 ProductBreakdown(product=pb["product"], count=pb["count"])
                 for pb in (row.get("product_breakdown") or [])
@@ -98,7 +92,7 @@ class GraphStore:
         )
 
     async def get_regulations(self, product: str, issue: str | None = None) -> list[Regulation]:
-        """Regulations governing a product (optionally narrowed to one issue).
+        """Candidate references linked to a product and optionally an issue.
 
         With an issue we walk Product→Issue→Regulation; without one we fall back
         to the direct Regulation→Product APPLIES_TO edge so the caller still gets
@@ -108,7 +102,7 @@ class GraphStore:
         names), so the transitive GOVERNED_BY edge alone would leak in
         regulations that govern the issue under a *different* product. The
         `WHERE (r)-[:APPLIES_TO]->(p)` guard re-imposes the queried product's
-        context so only regulations applicable to THIS product come back.
+        context. A link alone cannot determine whether a rule applies.
         """
         if issue:
             query = """
@@ -135,20 +129,18 @@ class GraphStore:
     async def get_resolution_patterns(
         self, issue: str, company: str | None = None
     ) -> list[ResolutionPattern]:
-        """Resolution patterns that address an issue, ranked by success rate.
+        """Categories linked by issue keywords, with optional company response counts.
 
-        If `company` is given, annotate each pattern with how often that company
-        has used it (RESOLVED_WITH count).
+        RESOLVED_WITH is the legacy relationship name for a recorded response
+        category. It says nothing about whether the consumer obtained relief.
         """
         rows = await self._run(
             """
             MATCH (i:Issue {name: $issue})<-[:ADDRESSES]-(rp:ResolutionPattern)
             OPTIONAL MATCH (c:Company {name: $company})-[res:RESOLVED_WITH]->(rp)
             RETURN rp.pattern_type AS pattern_type,
-                   rp.description AS description,
-                   rp.success_rate AS success_rate,
                    res.count AS company_usage_count
-            ORDER BY coalesce(rp.success_rate, -1) DESC
+            ORDER BY rp.pattern_type
             """,
             issue=issue,
             company=company,
@@ -156,8 +148,7 @@ class GraphStore:
         return [
             ResolutionPattern(
                 pattern_type=row["pattern_type"],
-                description=row["description"],
-                success_rate=row.get("success_rate"),
+                description="Reported company response category. Consumer outcome unknown.",
                 company_usage_count=row.get("company_usage_count"),
             )
             for row in rows
@@ -173,7 +164,10 @@ class GraphStore:
         rows = await self._run(
             """
             MATCH (n) WHERE n.name = $node_id OR n.id = $node_id
-            CALL apoc.path.subgraphAll(n, {maxLevel: $depth})
+            CALL apoc.path.subgraphAll(n, {
+                maxLevel: $depth,
+                relationshipFilter: 'HAS_COMPLAINTS_ABOUT|HAS_ISSUE|APPLIES_TO|GOVERNED_BY|ADDRESSES|RESOLVED_WITH'
+            })
             YIELD nodes, relationships
             RETURN
               [x IN nodes |
@@ -200,7 +194,6 @@ class GraphStore:
         company: str | None,
         product: str | None,
         issue: str | None,
-        regulations: list[str] | None = None,
     ) -> None:
         """Apply each complaint's aggregate contribution once, including retries.
 
@@ -210,7 +203,7 @@ class GraphStore:
         """
         if settings.graph_mode == "snapshot":
             return
-        if not ((company and product) or (product and issue) or regulations):
+        if not (company or (product and issue)):
             return
         await self._run(
             "CREATE CONSTRAINT complaint_contribution_id IF NOT EXISTS "
@@ -245,10 +238,20 @@ class GraphStore:
                 MERGE (p:Product {name: $product})
                 MERGE (c)-[h:HAS_COMPLAINTS_ABOUT]->(p)
                   ON CREATE SET h.count = 0
-                SET h.count = h.count + 1
+                SET h.count = h.count + 1, c.total_complaints = coalesce(c.total_complaints, 0) + 1
                 """,
                 company=company,
                 product=product,
+            )
+        elif company:
+            await contribute(
+                "company",
+                [company],
+                """
+                MERGE (c:Company {name: $company})
+                SET c.total_complaints = coalesce(c.total_complaints, 0) + 1
+                """,
+                company=company,
             )
         if product and issue:
             await contribute(
@@ -263,20 +266,6 @@ class GraphStore:
                 """,
                 product=product,
                 issue=issue,
-            )
-        for reg_id in regulations or []:
-            await contribute(
-                "company_regulation",
-                [company or "Unknown", reg_id],
-                """
-                MATCH (r:Regulation {id: $reg_id})
-                MERGE (c:Company {name: $company})
-                MERGE (c)-[v:VIOLATED]->(r)
-                  ON CREATE SET v.count = 0
-                SET v.count = v.count + 1, v.last_date = date()
-                """,
-                reg_id=reg_id,
-                company=company or "Unknown",
             )
 
     # --- Internals ---

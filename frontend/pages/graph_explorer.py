@@ -30,7 +30,7 @@ NODE_COLORS = {
     "Regulation": "#c62828",
     "ResolutionPattern": "#6a1b9a",
 }
-LEGEND = "🔵 Company · 🟢 Product · 🟡 Issue · 🔴 Regulation · 🟣 Resolution pattern"
+LEGEND = "🔵 Company · 🟢 Product · 🟡 Issue · 🔴 Regulation · 🟣 Reported response category"
 MAX_LABEL_CHARS = 28
 # Above this, vis.js physics drags the browser — the dense issue web makes
 # depth-2 company neighborhoods hit hundreds of nodes (EQUIFAX@2 ≈ 670).
@@ -42,9 +42,15 @@ def _display_name(node: dict) -> str:
     return str(props.get("name") or props.get("title") or node["id"])
 
 
+# Apply the same limited display to older APIs during a rolling release.
+def _display_props(node: dict) -> dict:
+    allowed = {"id", "name", "title", "cfr_reference", "pattern_type", "total_complaints"}
+    return {k: v for k, v in node.get("props", {}).items() if k in allowed}
+
+
 def _hover_text(node: dict) -> str:
     lines = [", ".join(node.get("labels", []))]
-    lines += [f"{k}: {v}" for k, v in node.get("props", {}).items()]
+    lines += [f"{k}: {v}" for k, v in _display_props(node).items()]
     return "\n".join(lines)
 
 
@@ -62,7 +68,13 @@ def _render_network(nodes: list[dict], edges: list[dict]) -> None:
             title=escape(_hover_text(node)),
         )
     for edge in edges:
-        net.add_edge(edge["source"], edge["target"], title=escape(edge["type"]))
+        label = {
+            "RESOLVED_WITH": "REPORTED_RESPONSE",
+            "GOVERNED_BY": "REFERENCE_LINK",
+            "APPLIES_TO": "REFERENCE_LINK",
+            "ADDRESSES": "KEYWORD_MATCH",
+        }.get(edge["type"], edge["type"])
+        net.add_edge(edge["source"], edge["target"], title=escape(label))
     if len(nodes) > PHYSICS_MAX_NODES:
         net.toggle_physics(False)
         st.caption(
@@ -92,17 +104,14 @@ def _inspect_panel(nodes: list[dict]) -> None:
                     f"Public CFPB snapshot from {profile['snapshot_at']}. Staff intake is excluded."
                 )
             st.metric("Complaints", f"{profile['total_complaints']:,}")
-            risk = profile["risk_score"]
-            st.metric("Graph risk score", f"{risk:.2f}" if risk is not None else "n/a")
-            if profile["violations"]:
-                st.caption("Linked violations: " + ", ".join(profile["violations"]))
+            st.caption("Complaint counts alone cannot establish wrongdoing.")
     else:
-        props = node.get("props", {})
+        props = _display_props(node)
         if props:
             st.write(props)
 
     if st.button("🧭 Explore from here", width="stretch"):
-        st.session_state[PENDING_KEY] = _display_name(node)
+        st.session_state[PENDING_KEY] = node["id"]
         st.rerun()
 
 
@@ -143,7 +152,11 @@ except ApiError as exc:
         st.error(f"Could not explore the graph: {exc.detail}")
     st.stop()
 
-nodes, edges = neighborhood["nodes"], neighborhood["edges"]
+nodes = neighborhood["nodes"]
+edges = [edge for edge in neighborhood["edges"] if edge["type"] != "VIOLATED"]
+st.caption(
+    "Reference links and response categories need human review. They cannot establish an outcome."
+)
 st.caption(f"{len(nodes)} nodes · {len(edges)} relationships · {LEGEND}")
 
 canvas, panel = st.columns([3, 1])

@@ -265,6 +265,11 @@ class TestReads:
         r = await client.get(LATEST_URL.format(id=uuid.uuid4()))
         assert r.status_code == 404
 
+    async def test_revisions_missing_case_is_404(self, client):
+        response = await client.get(REVISIONS_URL.format(id=uuid.uuid4()))
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Complaint not found"
+
     async def test_revisions_newest_first(self, client, factory):
         cid = await _seed_complaint(factory)
         await _seed_resolution(factory, cid, version=1)
@@ -547,3 +552,79 @@ class TestExactReview:
             assert (case.status, case.case_version) == (ComplaintStatus.draft_ready, 1)
             assert (await session.exec(select(ReviewEvent))).all() == []
             assert (await session.exec(select(Job))).all() == []
+
+
+async def test_current_checks_and_unknown_legacy_results_survive_revision_reads(client, factory):
+    cid = await _seed_complaint(factory)
+    await _seed_resolution(factory, cid)
+    checks = {
+        "sources": [],
+        "structural": "failed",
+        "content_safety": "passed",
+        "regulatory_accuracy": "skipped",
+        "tone": "skipped",
+    }
+    await _seed_resolution(
+        factory, cid, version=2, guardrail_status=GuardrailStatus.failed, guardrail_checks=checks
+    )
+    latest = await client.get(LATEST_URL.format(id=cid))
+    history = await client.get(REVISIONS_URL.format(id=cid))
+    assert latest.status_code == history.status_code == 200
+    assert latest.json()["guardrail_checks"] == checks
+    assert [row["guardrail_checks"] for row in history.json()] == [checks, None]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        {"guardrail_checks": {}},
+        {
+            "guardrail_checks": {
+                "structural": "failed",
+                "content_safety": "passed",
+                "regulatory_accuracy": "skipped",
+                "tone": "skipped",
+            }
+        },
+        {
+            "guardrail_checks": {
+                "structural": "passed",
+                "content_safety": "passed",
+                "regulatory_accuracy": "skipped",
+                "tone": "unavailable",
+            }
+        },
+        {"guardrail_violations": [{"layer": "tone", "code": "tone_failed", "message": "Review."}]},
+    ],
+)
+async def test_approval_rechecks_evidence_even_for_a_passing_aggregate(client, factory, evidence):
+    cid = await _seed_complaint(factory, status=ComplaintStatus.draft_ready)
+    rid = await _seed_resolution(factory, cid, **evidence)
+    reply = await client.post(
+        APPROVE_URL.format(id=cid),
+        json={"resolution_id": str(rid), "expected_case_version": 1},
+    )
+    assert reply.status_code == 409
+    assert await _audit_events(factory) == []
+    async with factory() as session:
+        case = await session.get(Complaint, cid)
+        assert case.status == ComplaintStatus.draft_ready and case.case_version == 1
+
+
+async def test_approval_cannot_attach_a_reference_to_different_text(client, factory):
+    from app.services.references import CREDIT_REPORT
+
+    checks = {
+        "sources": [CREDIT_REPORT.model_dump(mode="json")],
+        "structural": "passed",
+        "content_safety": "passed",
+        "regulatory_accuracy": "passed",
+        "tone": "passed",
+    }
+    cid = await _seed_complaint(factory, status=ComplaintStatus.draft_ready)
+    rid = await _seed_resolution(factory, cid, guardrail_checks=checks)
+    reply = await client.post(
+        APPROVE_URL.format(id=cid), json={"resolution_id": str(rid), "expected_case_version": 1}
+    )
+    assert reply.status_code == 409
+    assert not await _audit_events(factory)

@@ -68,7 +68,9 @@ class ResolutionWorker(DurableWorker):
         self.llm_client = llm_client
         self.vector_store = vector_store
         self.graph_store = graph_store
-        self.guardrails = guardrails or GuardrailEngine(llm_client=llm_client)
+        self.guardrails = (
+            GuardrailEngine(llm_client=llm_client) if guardrails is None else guardrails
+        )
         self.tracker = tracker or LLMOpsTracker()
         self.agent_factory = agent_factory or self._build_agent
 
@@ -83,6 +85,7 @@ class ResolutionWorker(DurableWorker):
         return ResolutionAgent(
             complaint,
             classification,
+            session_factory=self.session_factory,
             vector_store=self.vector_store,
             graph_store=self.graph_store,
             llm_client=self.llm_client,
@@ -129,6 +132,13 @@ class ResolutionWorker(DurableWorker):
                 return None
             resolution = None
             if result.drafted is not None:
+                checks = result.guardrail_checks
+                if checks is None or (result.status == STATUS_PASSED) != checks.passed:
+                    raise ValueError("Draft verdict and recorded checks disagree")
+                if not checks.matches_text(result.drafted.response_text):
+                    raise ValueError("Source labels do not match the draft")
+                if checks.passed and result.guardrail_violations:
+                    raise ValueError("A draft with violations cannot pass")
                 guardrail_status, complaint.status = _OUTCOME_MAP[result.status]
                 resolution = Resolution(
                     complaint_id=complaint.id,
@@ -136,6 +146,7 @@ class ResolutionWorker(DurableWorker):
                     input_revision=complaint.input_revision,
                     draft_text=result.drafted.response_text,
                     guardrail_status=guardrail_status,
+                    guardrail_checks=checks.model_dump(mode="json"),
                     guardrail_notes=result.guardrail_feedback or None,
                     guardrail_violations=(
                         [v.model_dump() for v in result.guardrail_violations]

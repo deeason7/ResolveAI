@@ -1,10 +1,75 @@
 """Keep a displayed saved draft stable across UI reruns and review submissions."""
 
+import hashlib
+import json
 from copy import deepcopy
 
 SNAPSHOT_KEY = "review_draft_snapshot"
 EDITOR_KEY = "manual_response_editor"
 EXPORT_KEY = "prepared_response_export"
+
+
+CHECK_LABELS = {
+    "structural": "Structure",
+    "content_safety": "Content patterns",
+    "regulatory_accuracy": "Source match",
+    "tone": "Tone",
+}
+
+
+def recorded_checks(draft):
+    """An aggregate verdict cannot tell us which checks ran in older versions."""
+    if draft.get("author_id"):
+        return dict.fromkeys(CHECK_LABELS, "skipped")
+    evidence = draft.get("guardrail_checks")
+    states = dict.fromkeys(CHECK_LABELS, "unknown")
+    if isinstance(evidence, dict):
+        for layer in states:
+            state = evidence.get(layer)
+            if state in ("passed", "failed", "skipped", "unavailable"):
+                states[layer] = state
+        if states["regulatory_accuracy"] == "passed" and not evidence.get("sources"):
+            states["regulatory_accuracy"] = "unknown"
+    for violation in draft.get("guardrail_violations") or []:
+        layer = violation.get("layer")
+        if layer in states:
+            states[layer] = (
+                "unavailable" if violation.get("code") == "judge_unavailable" else "failed"
+            )
+    return states
+
+
+def generated_draft_approvable(draft):
+    """Mirror the server's legacy verdict contract and reject contradictory checks."""
+    if draft.get("guardrail_status") != "passed" or draft.get("guardrail_violations"):
+        return False
+    if draft.get("guardrail_checks") is None:
+        return True
+    states = recorded_checks(draft)
+    required = ("structural", "content_safety", "tone")
+    return all(states[key] == "passed" for key in required) and states["regulatory_accuracy"] in {
+        "skipped",
+        "passed",
+    }
+
+
+def export_sources(draft, content):
+    """A separate reviewer record bound to the exact prepared response bytes."""
+    sources = (draft.get("guardrail_checks") or {}).get("sources")
+    if not sources or draft.get("review_action") != "approved":
+        return None
+    if draft["draft_text"].encode("utf-8") != content:
+        return None
+    return json.dumps(
+        {
+            "resolution_id": draft["id"],
+            "version": draft["version"],
+            "draft_sha256": hashlib.sha256(content).hexdigest(),
+            "sources": sources,
+        },
+        ensure_ascii=False,
+        indent=2,
+    ).encode("utf-8")
 
 
 def displayed_draft(state, complaint_id, fetch, *, reload=False):

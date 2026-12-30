@@ -10,7 +10,8 @@ fields like priority_score before it's been calibrated.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -150,15 +151,41 @@ class ComplaintQueueResponse(BaseModel):
     offset: int
 
 
-class SimilarComplaintItem(ComplaintQueueItem):
-    """One vector-search hit for GET /complaints/{id}/similar.
+class SimilarityQuery(BaseModel):
+    """The case identity and date boundary come from the server's case snapshot."""
 
-    Same lean row shape as the queue, plus the cosine score and the
-    historical company_response — the response is what makes a similar
-    complaint useful as a precedent. Fields come from Postgres, not the
-    Qdrant payload: the payload is a search index with two coexisting
-    vintages, the database is the source of truth.
-    """
+    complaint_id: uuid.UUID
+    narrative: str
+    before: date | None
+    issue: str | None = None
+    product: str | None = None
+    limit: int = Field(default=5, ge=1, le=10)
+
+    @classmethod
+    def for_case(
+        cls,
+        case: Complaint,
+        *,
+        product: str | None = None,
+        issue: str | None = None,
+        limit: int = 5,
+    ) -> SimilarityQuery:
+        # Import dates have day precision. An undated import has no safe cutoff.
+        received = case.date_received
+        if received is None and case.cfpb_complaint_id is None:
+            received = case.created_at
+        return cls(
+            complaint_id=case.id,
+            narrative=case.narrative,
+            before=min(received.date(), case.created_at.date()) if received else None,
+            product=product,
+            issue=issue,
+            limit=limit,
+        )
+
+
+class SimilarComplaintItem(ComplaintQueueItem):
+    """A public report from an earlier day. A response category proves no outcome."""
 
     similarity_score: float
     company_response: str | None
@@ -176,6 +203,7 @@ class SimilarComplaintItem(ComplaintQueueItem):
 class SimilarComplaintsResponse(BaseModel):
     """Top-K similarity hits. No total/offset — K-nearest search doesn't paginate."""
 
+    scope: Literal["earlier_public"] = "earlier_public"
     items: list[SimilarComplaintItem]
 
 

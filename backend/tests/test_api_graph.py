@@ -73,9 +73,36 @@ class TestCompanyProfile:
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["name"] == "Equifax"
-        assert body["risk_score"] == 0.5
+        assert body["risk_score"] is None and body["violations"] == []
         assert body["product_breakdown"][0]["product"] == "Credit reporting"
         store.get_company_profile.assert_awaited_once_with("Equifax")
+
+    async def test_neighborhood_hides_legacy_inferences(self, client, store):
+        store.get_graph_neighborhood.return_value = {
+            "nodes": [
+                {"id": "a", "labels": ["Company"], "props": {"name": "Bank", "risk_score": 0.9}},
+                {
+                    "id": "b",
+                    "labels": ["ResolutionPattern"],
+                    "props": {
+                        "pattern_type": "Closed",
+                        "success_rate": 0.8,
+                        "description": "Guarantees a resolution",
+                    },
+                },
+            ],
+            "edges": [
+                {"source": "a", "target": "b", "type": "RESOLVED_WITH", "props": {"count": 3}},
+                {"source": "a", "target": "b", "type": "VIOLATED", "props": {"count": 2}},
+            ],
+        }
+        response = await client.get(EXPLORE_URL, params={"node_id": "a"})
+        assert response.status_code == 200
+        data = response.json()
+        assert [n["props"] for n in data["nodes"]] == [{"name": "Bank"}, {"pattern_type": "Closed"}]
+        assert data["edges"] == [
+            {"source": "a", "target": "b", "type": "REPORTED_RESPONSE", "props": {"count": 3}}
+        ]
 
     async def test_unknown_company_is_404(self, client, store):
         store.get_company_profile.return_value = None

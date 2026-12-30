@@ -28,7 +28,7 @@ bulk import additionally requires the `admin` role.
 | GET | `/` | Paginated list | Filters: `status`, `product`, `company`, `state`; `limit`/`offset` |
 | GET | `/queue` | Priority-sorted triage page | Actionable statuses by default; filters incl. `urgency_min/max` (422 if min>max); 200-char previews |
 | GET | `/{id}` | Full complaint | 404 unknown id |
-| GET | `/{id}/similar` | Top-K nearest narratives | Vector search; self excluded; optional `product` filter; `limit` 1–10; **503 if the similarity subsystem is down** (page degrades, complaint still loads) |
+| GET | `/{id}/similar` | Earlier public reports | Bounded vector ranking with canonical PostgreSQL excerpts, optional `product` filter; `limit` 1–10; **503 if the similarity subsystem is down** (page degrades, complaint still loads) |
 | PATCH | `/{id}/classification` | 200 + updated complaint | **Staff.** Send `expected_case_version`, `sentiment`, `intent`, `urgency` (1–5) and `reason` (1–500 characters). A stale case, approved response, or current draft awaiting review returns 409. |
 | POST | `/` | 201 + complaint | Commits complaint + classification job atomically; optional `Idempotency-Key` |
 | POST | `/bulk-import` | Import counts | **Admin.** Server-local CSV path, sandboxed to mounted data dirs; idempotent |
@@ -38,12 +38,18 @@ and reason. It can run during a provider outage. The `classification_outcome`
 queue filter can show unavailable cases while they are still awaiting retry.
 [Classification outcomes](classification.md)
 
+The similarity response has `scope: "earlier_public"` and an `items` array.
+An empty list is valid, including for an undated import. The API excludes
+the current case, same-day and later reports, invalid public IDs and
+mismatched revisions. The [selection rules](architecture.md#earlier-public-reports)
+also explain why fewer than the requested number can be returned.
+
 ## Resolutions — `/resolutions`
 
 | Method | Path | Returns | Notes |
 |---|---|---|---|
 | POST | `/{complaint_id}/generate` | **202** job identity/status | Optional `Idempotency-Key`; 409 if already queued/running, response approved or no current classification |
-| GET | `/{complaint_id}` | Latest draft | Draft text, per-layer guardrail violations, reasoning steps, version |
+| GET | `/{complaint_id}` | Latest draft | Draft text, nullable per-layer checks and source snapshots, violations, drafting steps and version |
 | GET | `/{complaint_id}/revisions` | All versions | |
 | POST | `/{complaint_id}/manual` | 201 saved revision | **Staff.** Send `expected_case_version`, `base_resolution_id`, `draft_text` and `reason` |
 | POST | `/{complaint_id}/approve` | 200 outcome | **Staff.** Send `resolution_id` and `expected_case_version`. A staff-authored revision requires `confirm_manual_review: true`. |
@@ -130,9 +136,13 @@ that exact retry request returns the accepted generation without multiplying wor
 
 | Method | Path | Returns | Notes |
 |---|---|---|---|
-| GET | `/company/{name}` | Company profile | Totals, risk score, linked violations, product mix; 404 unknown |
-| GET | `/product/{name}/regulations` | Regulations for a product | Optional `issue` narrowing; empty list is a valid 200 |
+| GET | `/company/{name}` | Company profile | Complaint totals and product mix. Deprecated risk and violation fields return null and an empty list. Unknown company returns 404. |
+| GET | `/product/{name}/regulations` | Candidate reference links | Optional `issue` narrowing; empty list is a valid 200 |
 | GET | `/explore?node_id=&depth=` | Bounded subgraph `{nodes, edges}` | Matches name or id; `depth` capped at 3 (dense graph — fan-out is real) |
+
+The explorer uses node IDs for recentering. Reference and keyword matches
+are labeled `REFERENCE_LINK` and `KEYWORD_MATCH`. `REPORTED_RESPONSE`
+represents a response category. The graph provides no enforcement findings.
 
 ## LLMOps — `/llmops`
 
@@ -168,8 +178,7 @@ smoke tests.
 ## Conventions worth knowing
 
 - **List endpoints paginate** with `limit`/`offset` and return `total`.
-  K-nearest endpoints (`/similar`) return bare `items` — similarity search
-  doesn't paginate.
+  Similarity search returns `scope` and `items` without pagination.
 - **409 means "the API is being honest"**: generate/approve conflicts state
   their reason (case changed, response approved, no current classification) rather
   than failing generically.

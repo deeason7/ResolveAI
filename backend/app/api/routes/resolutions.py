@@ -179,39 +179,27 @@ async def close_case(
 async def _read_revisions(
     session: AsyncSession, complaint_id: uuid.UUID, *, latest_only: bool = False
 ) -> list[ResolutionRead]:
-    # The shared parent lock makes case_version and draft identity one snapshot.
-    # Every writer locks the same parent before allocating or reviewing drafts.
-    complaint = (
-        await session.exec(
-            select(Complaint)
-            .where(Complaint.id == complaint_id)
-            .with_for_update(read=True)
-            .execution_options(populate_existing=True)
-        )
-    ).one_or_none()
-    if complaint is None:
-        raise HTTPException(404, "Complaint not found")
+    # One statement keeps the case version, text and decision on the same
+    # database snapshot, even when another staff member is saving a review.
+    # A left join distinguishes a missing case from one without drafts.
     query = (
-        select(Resolution)
-        .where(Resolution.complaint_id == complaint_id)
+        select(Complaint.case_version, Resolution, ReviewEvent.action)
+        .select_from(Complaint)
+        .outerjoin(Resolution, Resolution.complaint_id == Complaint.id)
+        .outerjoin(ReviewEvent, ReviewEvent.resolution_id == Resolution.id)
+        .where(Complaint.id == complaint_id)
         .order_by(Resolution.version.desc())
+        .execution_options(populate_existing=True)
     )
     if latest_only:
         query = query.limit(1)
     rows = (await session.exec(query)).all()
-    events = (
-        await session.exec(
-            select(ReviewEvent).where(ReviewEvent.resolution_id.in_([row.id for row in rows]))
-        )
-    ).all()
-    actions = {event.resolution_id: event.action for event in events}
+    if not rows:
+        raise HTTPException(404, "Complaint not found")
     return [
-        ResolutionRead(
-            **row.model_dump(),
-            case_version=complaint.case_version,
-            review_action=actions.get(row.id),
-        )
-        for row in rows
+        ResolutionRead(**draft.model_dump(), case_version=version, review_action=action)
+        for version, draft, action in rows
+        if draft is not None
     ]
 
 

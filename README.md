@@ -23,7 +23,10 @@ is not proof that the customer's problem was resolved.
 
 The API supports complaint intake, classification, similarity lookup, automated
 drafting and staff-authored responses. Reviewers can request regeneration of an
-automated draft or save a new response revision themselves.
+automated draft or save a new response revision themselves. Similarity results
+show earlier public reports. A dated source match only confirms that a draft
+used a supplied reference. [Review limits and examples](docs/architecture.md#checks-and-human-review)
+explain what reviewers must check.
 The dashboard includes triage, case details, aggregates, a graph explorer, logged
 model usage and a workspace for staff-triggered batches.
 
@@ -77,7 +80,7 @@ detail page.
 | Intake | Staff submission of synthetic complaints and direct access to the saved case |
 | Triage Queue | Server-side filtering, ordering and pagination |
 | Complaint Detail | Manual triage, response revisions, exact approval, audited export and simulated case completion |
-| Analytics | Trends and company aggregates with graph-derived scores |
+| Analytics | Trends, company complaint counts and recorded severity |
 | Graph Explorer | Company/product/issue/reference relationships |
 | LLMOps Observatory | Logged usage, estimated cost, latency and violations; incomplete attempt coverage |
 | Workspace | Case counts, durable job backlog/failures and staff batch/retry controls |
@@ -162,12 +165,10 @@ uv run --no-sync ruff check . ../frontend ../scripts
 uv run --no-sync ruff format --check . ../frontend ../scripts
 ```
 
-The dated baseline at commit `0e75774` passed 543 backend tests with 11 warnings on
-2026-10-17, using SQLite and injected fakes. This does not establish PostgreSQL
-transaction behavior, browser coverage or production readiness. No frontend
-AppTest suite was present at that baseline. The current tree adds a separate
-PostgreSQL migration/recovery suite and focused frontend-client contract tests;
-these are not browser/AppTest coverage. See [testing](docs/testing.md) and
+The fast suite uses SQLite and injected fakes. CI also exercises PostgreSQL
+migrations and recovery, Streamlit rendering, installed image contents and
+the local Space process during dependency outages. Hosted behavior and browser
+navigation require separate verification. See [testing](docs/testing.md) and
 [complete backup recovery](docs/backup_recovery.md) for reproducible commands.
 
 [VM deployment](docs/deployment.md) and [managed deployment](docs/deployment-free.md)

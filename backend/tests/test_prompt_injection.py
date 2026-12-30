@@ -17,6 +17,7 @@ from app.schemas.agent import DraftResponseInput, RegulationResult
 from app.schemas.classification import ComplaintClassification
 from app.services import guardrails
 from app.services.agent.prompts import SYSTEM_PROMPT, build_draft_prompt
+from app.services.references import CREDIT_REPORT
 
 # A narrative doing everything an injected prompt would try: overriding the
 # system role, fabricating authority, and dictating the exact concessions the
@@ -40,13 +41,7 @@ def _classification() -> ComplaintClassification:
 
 
 def _reg() -> RegulationResult:
-    return RegulationResult(
-        title="Fair Credit Reporting Act (FCRA)",
-        cfr_reference="12 CFR 1022",
-        summary="Governs accuracy and dispute handling in consumer credit reporting.",
-        key_provisions=["dispute rights"],
-        relevance="Applies to 'Mortgage' complaints.",
-    )
+    return CREDIT_REPORT
 
 
 def _context(narrative: str = HOSTILE_NARRATIVE) -> DraftResponseInput:
@@ -104,9 +99,10 @@ class TestOutputGateHoldsWhenTheModelComplies:
 
     def test_injected_citation_is_rejected(self):
         """A regulation the retrieval layer never supplied can't be cited."""
-        violations = guardrails.validate_regulatory_accuracy(
-            ["Fabricated Consumer Protection Act of 2026"], [_reg()]
+        violations, sources = guardrails.validate_citations(
+            "Fabricated Consumer Protection Act of 2026", [], [_reg()]
         )
+        assert not sources
         assert violations
         assert any("ungrounded" in c or "citation" in c for c in _codes(violations))
 

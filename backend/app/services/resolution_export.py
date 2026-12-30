@@ -78,11 +78,15 @@ async def prepare_approved_export(
     complaint, resolution, approval, content = await lock_approved_response(
         session, complaint_id, request
     )
+    metadata = approved_response_metadata(complaint, resolution, approval)
+    if resolution.guardrail_checks is not None:
+        # Preserve the evidence separately. The text download stays byte-identical.
+        metadata["sources"] = resolution.guardrail_checks.get("sources", [])
     session.add(
         AuditLog(
             user_id=actor_id,
             event="resolution_exported",
-            metadata_=approved_response_metadata(complaint, resolution, approval),
+            metadata_=metadata,
         )
     )
     return content, f"response-v{resolution.version}.txt"

@@ -57,17 +57,17 @@ STEPS = [
         "file": "pages/complaint_detail.py",
         "title": "Draft → check → human",
         "body": "Inspect a generated draft, its source context, and recorded checks. "
-        "Pattern checks and tone scores do not establish factual or legal accuracy; "
-        "approval does not establish delivery or resolution.",
-        "try": "Expand **Agent chain of thought** to inspect the tool/workflow trace.",
+        "Pattern checks and tone scores cannot establish factual or legal accuracy. "
+        "Approval alone leaves delivery and the outcome unrecorded.",
+        "try": "If available, expand **Drafting steps** to inspect the recorded checks.",
     },
     {
         "page": "analytics",
         "file": "pages/analytics.py",
         "title": "The leadership view",
-        "body": "Compare trends and product counts with graph-derived company scores. "
+        "body": "Compare product counts and trends with recorded company complaint volume. "
         "Check each column's source and coverage before drawing conclusions.",
-        "try": "Click a column header to sort the scorecard.",
+        "try": "Click a column header to sort the company table.",
     },
     {
         "page": "graph_explorer",

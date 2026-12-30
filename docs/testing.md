@@ -127,6 +127,35 @@ docker stop resolveai-test-postgres
 CI runs integration tests as a separate job in the reusable workflow.
 Local success does not establish hosted CI success or branch-protection settings.
 
+## Synthetic retrieval check
+
+From the repository root, point the locked backend interpreter at a trusted
+local `sentence-transformers/all-MiniLM-L6-v2` snapshot. The recorded snapshot
+was `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`. The script checks the model
+weight digest and loads the local files on CPU without a service connection.
+
+```sh
+HF_HUB_OFFLINE=1 backend/.venv/bin/python -I scripts/check_retrieval.py "$MODEL_DIR"
+```
+
+Each query with a match has two synthetic examples. Two queries in each set
+have none. The table shows topic matches divided by returned reports, with
+up to five results per query. The keyword baseline uses token Jaccard similarity
+with positive overlap. The vectors use cosine similarity.
+
+| Set | Queries | Reports | Keyword | Vector | Vector at 0.65 |
+|---|---:|---:|---:|---:|---:|
+| Credit reporting | 12 | 20 | 12/60 | 19/60 | 14/20 |
+| Card and bank accounts | 8 | 12 | 11/33 | 12/40 | 10/10 |
+
+On the first set, 0.65 was the lowest tested threshold that kept a correct
+result while suppressing both unmatched queries. It missed six relevant
+reports. No tested threshold reached the exploratory 80% precision target
+there. The second set missed two relevant reports at that floor. The same
+author wrote these short prompts and assigned the topics. Independent review
+and a representative corpus are still needed. This comparison excludes
+database filters, approximate search and response quality.
+
 ## Dashboard startup
 
 From the repository root, run the same Streamlit entry tests as CI using
@@ -142,7 +171,9 @@ a delayed wake, persistent outage, explicit retry, unsupported API version,
 malformed access settings and ambiguous login timeout. It also renders the
 dashboard charts and graph, changes the graph center and follows a staff
 logout into a viewer session. The detail page must open empty without
-requesting the previous case. Verify actual browser behavior separately.
+requesting the previous case. Other page tests exercise a renamed graph node,
+source display, skipped checks, unavailable judging, stale review and an older
+API without a verified similarity scope. Verify actual browser behavior separately.
 
 ## Deployment verification
 

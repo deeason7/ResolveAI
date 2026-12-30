@@ -13,11 +13,45 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.agent import DraftedResponse
+from app.schemas.agent import DraftedResponse, RegulationResult
 
 GuardrailLayer = Literal["structural", "content_safety", "regulatory_accuracy", "tone"]
+
+
+class GuardrailChecks(BaseModel):
+    """Execution results for one saved response. Older responses have no record."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    structural: Literal["passed", "failed"]
+    content_safety: Literal["passed", "failed"]
+    regulatory_accuracy: Literal["passed", "failed", "skipped"]
+    tone: Literal["passed", "failed", "skipped", "unavailable"]
+    sources: tuple[RegulationResult, ...] = Field(default=(), max_length=2)
+
+    @model_validator(mode="after")
+    def _consistent_results(self) -> GuardrailChecks:
+        if bool(self.sources) != (self.regulatory_accuracy == "passed"):
+            raise ValueError("A source match must have the corresponding reference snapshot")
+        blocked = "failed" in (self.structural, self.content_safety, self.regulatory_accuracy)
+        if (self.tone == "skipped") != blocked:
+            raise ValueError("Tone must be skipped exactly when an earlier check failed")
+        return self
+
+    def matches_text(self, text: str) -> bool:
+        return all(source.citation.label in text for source in self.sources)
+
+    @property
+    def passed(self) -> bool:
+        # A source match cannot establish that a rule applies to the case.
+        return (
+            self.structural == "passed"
+            and self.content_safety == "passed"
+            and self.regulatory_accuracy in {"skipped", "passed"}
+            and self.tone == "passed"
+        )
 
 
 class GuardrailViolation(BaseModel):
@@ -70,7 +104,7 @@ class GuardrailOutcome(BaseModel):
     the orchestrator ships the sanitized copy, never the raw one.
     """
 
-    passed: bool
+    checks: GuardrailChecks
     feedback: str = ""
     violations: list[GuardrailViolation] = Field(default_factory=list)
     scores: dict[str, int] = Field(
@@ -78,3 +112,7 @@ class GuardrailOutcome(BaseModel):
     )
     judge_call: JudgeCallMetadata | None = None
     sanitized_draft: DraftedResponse | None = None
+
+    @property
+    def passed(self) -> bool:
+        return self.checks.passed and not self.violations

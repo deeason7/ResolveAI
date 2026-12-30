@@ -1,8 +1,8 @@
 """
 Knowledge-graph endpoints (Neo4j-backed):
 
-  GET /graph/company/{name}                — company risk profile
-  GET /graph/product/{name}/regulations    — regulations governing a product
+  GET /graph/company/{name}                — company complaint counts
+  GET /graph/product/{name}/regulations    — references linked to a product
   GET /graph/explore                        — bounded neighborhood for viz
 
 All three are authenticated. The company aggregates are derived from the same
@@ -29,11 +29,11 @@ async def get_company_profile(
     store: GraphStore = Depends(get_graph_store),
     _: User = Depends(get_current_user),
 ) -> CompanyProfile:
-    """Risk view for one company: totals, risk score, violations, product mix."""
+    """Complaint totals and product mix. Older clients receive empty risk fields."""
     profile = await store.get_company_profile(name)
     if profile is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
-    return profile
+    return profile.model_copy(update={"risk_score": None, "violations": []})
 
 
 @router.get("/product/{name}/regulations", response_model=list[Regulation])
@@ -43,7 +43,7 @@ async def get_product_regulations(
     store: GraphStore = Depends(get_graph_store),
     _: User = Depends(get_current_user),
 ) -> list[Regulation]:
-    """Regulations governing a product, optionally narrowed to a single issue.
+    """Candidate references for a product, optionally narrowed to an issue.
 
     An empty list is a valid 200 — the product exists in the taxonomy but has no
     regulations mapped to it yet — so we don't 404 here the way the company

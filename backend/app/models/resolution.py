@@ -26,6 +26,10 @@ class Resolution(SQLModel, table=True):
         UniqueConstraint("complaint_id", "version", name="uq_resolution_complaint_version"),
         CheckConstraint("input_revision >= 1", name="ck_resolution_input_revision"),
         CheckConstraint(
+            "guardrail_checks IS NULL OR (author_id IS NULL AND NOT legacy_provenance)",
+            name="ck_resolution_check_source",
+        ),
+        CheckConstraint(
             "(author_id IS NULL AND author_reason IS NULL) OR "
             "(author_id IS NOT NULL AND author_reason IS NOT NULL AND "
             "length(trim(author_reason)) > 0 AND guardrail_status = 'pending' "
@@ -49,7 +53,12 @@ class Resolution(SQLModel, table=True):
         default=GuardrailStatus.pending,
         sa_type=EnumString(GuardrailStatus),
     )
-    guardrail_notes: str | None = None  # human-readable failure reason
+    guardrail_notes: str | None = None
+    # SQL NULL preserves the distinction between older drafts and measured checks.
+    guardrail_checks: dict | None = Field(
+        default=None,
+        sa_type=JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"),
+    )
     # Structured violations (schemas.guardrails.GuardrailViolation dumps), so the
     # dashboard can filter by layer/code without parsing prose. JSONB on Postgres
     # for indexable filtering; plain JSON on SQLite in tests.
@@ -58,8 +67,7 @@ class Resolution(SQLModel, table=True):
         sa_type=JSON().with_variant(JSONB(), "postgresql"),
     )
 
-    # Agent reasoning trace: newline-joined chain-of-thought steps (not JSON),
-    # kept short for the DB; the full per-call trace lives in LLMLog.
+    # Tool and validation events for the reviewer.
     reasoning_summary: str | None = None
 
     created_at: datetime = Field(default_factory=datetime.utcnow)

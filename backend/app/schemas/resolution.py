@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from app.models.job import JobStatus
 from app.models.resolution import GuardrailStatus
-from app.schemas.guardrails import GuardrailViolation
+from app.schemas.guardrails import GuardrailChecks, GuardrailViolation
 
 
 class ResolutionRead(BaseModel):
@@ -37,6 +37,7 @@ class ResolutionRead(BaseModel):
     draft_text: str
     guardrail_status: GuardrailStatus
     guardrail_notes: str | None = None
+    guardrail_checks: GuardrailChecks | None = None
     guardrail_violations: list[GuardrailViolation] | None = None
     reasoning_summary: str | None = None
     created_at: datetime

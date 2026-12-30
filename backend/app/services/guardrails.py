@@ -7,8 +7,7 @@ consumer owns the seam; this module implements it). The layers:
     1. structural          — length bounds, acknowledgment + next-steps present
     2. content safety      — forbidden patterns (legal advice, liability
                              admission, discriminatory framing) + PII redaction
-    3. regulatory accuracy — every cited regulation must be grounded in the
-                             regulations the graph supplied for this complaint
+    3. source matching     — match IDs, editions, labels and excerpts to retrieved sources
     4. tone                — LLM-as-judge scoring empathy / professionalism /
                              actionability, every score >= TONE_SCORE_THRESHOLD
 
@@ -30,8 +29,9 @@ import asyncio
 import logging
 import re
 
-from app.schemas.agent import DraftedResponse, DraftResponseInput, RegulationResult
+from app.schemas.agent import DraftCitation, DraftedResponse, DraftResponseInput, RegulationResult
 from app.schemas.guardrails import (
+    GuardrailChecks,
     GuardrailOutcome,
     GuardrailViolation,
     JudgeCallMetadata,
@@ -132,10 +132,14 @@ PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 REDACTION_TOKEN = "[REDACTED]"
 
-# --- Layer 3: regulatory accuracy ---
-
-_PARENTHETICAL_RE = re.compile(r"\(([^)]{2,40})\)")
-_MIN_MATCH_CHARS = 4  # 'FCRA' matches; bare 'act' never grounds a citation
+# Recognizable undeclared references. This is a bounded pattern check and
+# cannot determine whether a statement is correct or covers this complaint.
+_CITATION_MARKER = re.compile(
+    r"§|\b(?:U\.?\s*S\.?\s*C|C\.?\s*F\.?\s*R|FCRA|TILA|FDCPA|EFTA|RESPA|ECOA)\b"
+    r"|\b(?:regulation\s+[a-z]{1,2}|section\s+\d+|act\s+of\s+\d{4})\b"
+    r"|\b(?-i:(?:[A-Z][A-Za-z]+[ ]+){1,6}Act)\b",
+    re.IGNORECASE,
+)
 
 # --- Layer 4: tone ---
 
@@ -243,64 +247,33 @@ def validate_content_safety(text: str) -> list[GuardrailViolation]:
     return violations
 
 
-def _normalize(text: str) -> str:
-    return " ".join(re.sub(r"[^a-z0-9 ]", " ", text.casefold()).split())
-
-
-def _title_keys(title: str) -> set[str]:
-    """Matchable keys for one canonical title: full form, parentheticals, base name.
-
-    'Fair Credit Reporting Act (FCRA)' -> {'fair credit reporting act fcra',
-    'fcra', 'fair credit reporting act'} so a draft may cite the act by full
-    name or acronym and still ground.
-    """
-    keys = {_normalize(title)}
-    for inner in _PARENTHETICAL_RE.findall(title):
-        keys.add(_normalize(inner))
-    base = _normalize(_PARENTHETICAL_RE.sub(" ", title))
-    if base:
-        keys.add(base)
-    return {k for k in keys if k}
-
-
-def _is_grounded(cited: str, allowed_keys: list[set[str]]) -> bool:
-    cited_norm = _normalize(cited)
-    if len(cited_norm) < _MIN_MATCH_CHARS:
-        return False
-    for keys in allowed_keys:
-        for key in keys:
-            if len(key) >= _MIN_MATCH_CHARS and (cited_norm in key or key in cited_norm):
-                return True
-    return False
-
-
-def validate_regulatory_accuracy(
-    cited_regulations: list[str], regulations: list[RegulationResult]
-) -> list[GuardrailViolation]:
-    """Layer 3: every citation must match a regulation the graph supplied.
-
-    The drafting prompt only ever hands the model regulations that APPLIES_TO
-    the complaint's product (Phase 3 guards that edge in Cypher), so grounding
-    against ``context.regulations`` *is* the existence + applicability check —
-    no second Neo4j round-trip needed. An empty context means the model was
-    told "no regulations matched", so any citation at all is fabricated.
-    """
-    if not cited_regulations:
-        return []
-    allowed = [_title_keys(r.title) for r in regulations]
-    ungrounded = [c for c in cited_regulations if not _is_grounded(c, allowed)]
-    if not ungrounded:
-        return []
-    known = ", ".join(r.title for r in regulations) or "none were provided"
-    listed = ", ".join(repr(c) for c in ungrounded)
-    return [
-        GuardrailViolation(
-            layer="regulatory_accuracy",
-            code="ungrounded_citation",
-            message=f"Cited regulation(s) not in the provided context: {listed}. "
-            f"Only cite regulations you were given ({known}).",
-        )
-    ]
+def validate_citations(
+    text: str, citations: list[DraftCitation], references: list[RegulationResult]
+) -> tuple[list[GuardrailViolation], tuple[RegulationResult, ...]]:
+    """Retain only server-supplied snapshots whose exact citations occur in the draft."""
+    matched = []
+    remaining = text
+    for citation in citations:
+        source = next((r for r in references if r.citation == citation), None)
+        if source is None or source in matched or citation.label not in remaining:
+            return [
+                GuardrailViolation(
+                    layer="regulatory_accuracy",
+                    code="ungrounded_citation",
+                    message="Use each supplied citation exactly once in the list and its full dated label in the response, or omit it.",
+                )
+            ], ()
+        matched.append(source)
+        remaining = remaining.replace(citation.label, "")
+    if _CITATION_MARKER.search(remaining):
+        return [
+            GuardrailViolation(
+                layer="regulatory_accuracy",
+                code="undeclared_citation",
+                message="Remove unlisted legal references. Use only the exact supplied labels.",
+            )
+        ], ()
+    return [], tuple(matched)
 
 
 def _render_feedback(violations: list[GuardrailViolation]) -> str:
@@ -332,23 +305,35 @@ class GuardrailEngine:
         if redactions:
             logger.warning("guardrails: redacted PII in draft: %s", ", ".join(redactions))
 
-        violations = [
-            *validate_structure(redacted_text),
-            *validate_content_safety(redacted_text),
-            *validate_regulatory_accuracy(draft.cited_regulations, context.regulations),
-        ]
-
+        structural = validate_structure(redacted_text)
+        content = validate_content_safety(redacted_text)
+        citations, sources = validate_citations(
+            redacted_text, draft.cited_regulations, context.regulations
+        )
+        violations = [*structural, *content, *citations]
         scores: dict[str, int] = {}
         judge_call: JudgeCallMetadata | None = None
+        tone = "skipped"
         if not violations:
             tone_violations, scores, judge_call = await self._validate_tone(redacted_text, context)
             violations.extend(tone_violations)
+            if judge_call is None:
+                tone = "unavailable"
+            else:
+                tone = "failed" if tone_violations else "passed"
 
+        checks = GuardrailChecks(
+            structural="failed" if structural else "passed",
+            content_safety="failed" if content else "passed",
+            regulatory_accuracy=("failed" if citations else "passed" if sources else "skipped"),
+            tone=tone,
+            sources=sources,
+        )
         sanitized = (
             draft.model_copy(update={"response_text": redacted_text}) if redactions else None
         )
         return GuardrailOutcome(
-            passed=not violations,
+            checks=checks,
             feedback=_render_feedback(violations),
             violations=violations,
             scores=scores,
@@ -374,7 +359,7 @@ class GuardrailEngine:
                 client.structured, ToneValidation, messages, temperature=JUDGE_TEMPERATURE
             )
         except LLMUnavailableError as exc:
-            logger.error("guardrails: tone judge unavailable: %s", exc)
+            logger.error("guardrails: tone judge unavailable (%s)", type(exc).__name__)
             violation = GuardrailViolation(
                 layer="tone",
                 code="judge_unavailable",
@@ -407,6 +392,6 @@ class GuardrailEngine:
         detail = ", ".join(f"{name} {value}/10" for name, value in low.items())
         message = f"Tone scores below the minimum of {self.tone_threshold}: {detail}."
         if tone.feedback:
-            message += f" Judge feedback: {tone.feedback}"
+            message += f" Judge feedback: {redact_pii(tone.feedback)[0]}"
         violation = GuardrailViolation(layer="tone", code="tone_below_threshold", message=message)
         return [violation], scores, judge_call

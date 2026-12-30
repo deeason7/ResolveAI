@@ -89,6 +89,21 @@ async def _tables(conn: AsyncConnection) -> list[sa.Table]:
         raise BackupError("database table inventory differs from this application version")
     metadata = sa.MetaData()
     await conn.run_sync(lambda sync: metadata.reflect(sync, only=sorted(expected)))
+    # Reflection loses SQLAlchemy's JSON none_as_null option. Restore it where
+    # the model distinguishes a missing measurement from a JSON value.
+    for table in metadata.tables.values():
+        model = SQLModel.metadata.tables.get(table.name)
+        if model is None:
+            continue
+        for column in table.columns:
+            source = model.columns.get(column.name)
+            if (
+                isinstance(column.type, sa.JSON)
+                and source is not None
+                and isinstance(source.type, sa.JSON)
+                and source.type.none_as_null
+            ):
+                column.type.none_as_null = True
     return list(metadata.sorted_tables)
 
 

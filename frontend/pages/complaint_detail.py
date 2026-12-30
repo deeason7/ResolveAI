@@ -1,11 +1,8 @@
 """
 Complaint Detail — the full story of one complaint.
 
-Three stacked panels: narrative + classification, the nearest neighbors
-from vector search (the precedents a reviewer would actually reach for),
-and the resolution draft with the agent's chain of thought and the
-guardrail verdict per layer. Reached from the Triage Queue via a one-shot
-session_state handoff, or by pasting a complaint UUID directly.
+The detail page shows classification, optional public reports, and the
+saved draft with its recorded automated checks and human review status.
 """
 
 from __future__ import annotations
@@ -27,13 +24,17 @@ from classification import (
     displayed_triage,
 )
 from review import (
+    CHECK_LABELS,
     EDITOR_KEY,
     EXPORT_KEY,
     SNAPSHOT_KEY,
     approval_notice,
     case_status_label,
     displayed_draft,
+    export_sources,
+    generated_draft_approvable,
     manual_draft_identity,
+    recorded_checks,
     review_error,
     review_identity,
 )
@@ -42,12 +43,12 @@ from theme import SENTIMENT_BADGES
 HANDOFF_KEY = "detail_complaint_id"
 ID_INPUT_KEY = "detail_id_input"
 
-GUARDRAIL_LAYERS = ("structural", "content_safety", "regulatory_accuracy", "tone")
-GUARDRAIL_BADGES = {
-    "passed": "✅ passed",
-    "failed": "❌ failed",
-    "escalated": "⚠️ escalated",
-    "pending": "⏳ pending",
+CHECK_ICONS = {
+    "passed": "✅",
+    "failed": "❌",
+    "skipped": "⏭️",
+    "unavailable": "⚠️",
+    "unknown": "❔",
 }
 TRIAGE_SENTIMENTS = ("neutral", "negative", "extreme_negative")
 TRIAGE_INTENTS = (
@@ -63,18 +64,6 @@ CASE_OUTCOMES = {
     "no_remediation": "No remediation",
     "unknown": "Unknown",
 }
-
-
-def _layer_icon(layer: str, status: str, violated: set[str]) -> str:
-    if layer in violated:
-        return "❌"
-    if status in ("passed", "failed"):
-        # A failed run still validated every layer — the ones without
-        # violations genuinely passed their checks.
-        return "✅"
-    if status == "escalated":
-        return "⚠️"  # engine couldn't finish (e.g. judge down) — no verdict
-    return "⏳"
 
 
 def _open_complaint(complaint_id: str) -> None:
@@ -129,7 +118,7 @@ def _narrative_panel(c: dict) -> None:
             st.write(f"Sub-issue: {c['sub_issue'] or 'n/a'}")
         if c["company_response"]:
             with st.expander("Historical company response (CFPB record)"):
-                st.write(c["company_response"])
+                st.text(c["company_response"])
 
 
 def _manual_triage_panel(c: dict) -> None:
@@ -208,15 +197,23 @@ def _similar_panel(c: dict) -> None:
     product = c["product"] if same_product and c["product"] else None
     try:
         with st.spinner("Searching nearest narratives…"):
-            hits = api_client.similar_complaints(c["id"], limit=5, product=product)["items"]
+            response = api_client.similar_complaints(c["id"], limit=5, product=product)
     except ApiError as exc:
         if exc.status_code == 503:
             st.warning("Similarity search is temporarily unavailable.")
             return
         raise
 
+    if response.get("scope") != "earlier_public":
+        st.info("This API version cannot verify earlier public reports. Matches are hidden.")
+        return
+    hits = response["items"]
+    st.caption(
+        "Only public complaints received on an earlier day are shown. "
+        "A response category gives no evidence of the consumer's outcome."
+    )
     if not hits:
-        st.info("No similar complaints found.")
+        st.info("No eligible match in the search results.")
         return
     for hit in hits:
         with st.container(border=True):
@@ -228,9 +225,10 @@ def _similar_panel(c: dict) -> None:
             )
             if opener.button("Open", key=f"open_{hit['id']}", width="stretch"):
                 _open_complaint(hit["id"])
-            st.caption(hit["narrative_preview"] + "…")
+            st.caption(f"Received {hit['date_received'][:10]}")
+            st.text(hit["narrative_preview"])
             if hit["company_response"]:
-                st.caption(f"**Resolved as:** {hit['company_response']}")
+                st.text(f"Reported response category · {hit['company_response']}")
 
 
 def _generate_button(c: dict) -> None:
@@ -252,12 +250,31 @@ def _generate_button(c: dict) -> None:
 
 
 def _guardrail_strip(res: dict) -> None:
-    violated = {v["layer"] for v in res["guardrail_violations"] or []}
-    cols = st.columns(len(GUARDRAIL_LAYERS))
-    for col, layer in zip(cols, GUARDRAIL_LAYERS, strict=True):
-        col.markdown(f"{_layer_icon(layer, res['guardrail_status'], violated)} {layer}")
+    checks = recorded_checks(res)
+    cols = st.columns(len(CHECK_LABELS))
+    for col, (layer, label) in zip(cols, CHECK_LABELS.items(), strict=True):
+        result = checks[layer]
+        col.markdown(f"**{label}**")
+        col.write(f"{CHECK_ICONS[result]} {result.capitalize()}")
+    if "unknown" in checks.values():
+        st.caption("This revision lacks a complete record of which checks ran.")
+    st.caption(
+        "Source matching compares the supplied ID, edition, excerpt and visible label. "
+        "A reviewer must check the full source, current law and applicability."
+    )
+    sources = (res.get("guardrail_checks") or {}).get("sources") or []
+    for source in sources:
+        citation = source["citation"]
+        with st.expander(f"Historical reference · {citation['label']}"):
+            st.text(source["scope"])
+            st.text(citation["excerpt"])
+            st.text(source["url"])
+            st.caption(
+                f"{citation['source_id']} · text checked {source['text_checked_on']} · "
+                f"effective date {source.get('effective_date') or 'unverified'}"
+            )
     if res["guardrail_notes"]:
-        st.caption(res["guardrail_notes"])
+        st.text(res["guardrail_notes"])
     if res["guardrail_violations"]:
         with st.expander(f"Violations ({len(res['guardrail_violations'])})"):
             st.dataframe(
@@ -270,10 +287,8 @@ def _guardrail_strip(res: dict) -> None:
 def _reasoning(res: dict) -> None:
     if not res["reasoning_summary"]:
         return
-    with st.expander("Agent chain of thought"):
-        for step in res["reasoning_summary"].splitlines():
-            if step.strip():
-                st.markdown(f"- {step}")
+    with st.expander("Drafting steps"):
+        st.text(res["reasoning_summary"])
 
 
 def _manual_response_editor(c: dict, res: dict | None) -> bool:
@@ -346,7 +361,7 @@ def _review_actions(res: dict, *, current: bool) -> None:
     if st.button(
         f"Approve response v{res['version']}",
         type="primary",
-        disabled=disabled or (manual and not confirmed),
+        disabled=disabled or (not confirmed if manual else not generated_draft_approvable(res)),
     ):
         try:
             manual_confirmation = {"confirm_manual_review": True} if manual else {}
@@ -360,7 +375,7 @@ def _review_actions(res: dict, *, current: bool) -> None:
         else:
             st.session_state.pop(SNAPSHOT_KEY, None)
             st.toast(
-                f"Response v{outcome['version']} approved; delivery and outcome are unrecorded."
+                f"Response v{outcome['version']} approved. Delivery and outcome are unrecorded."
             )
             st.rerun()
 
@@ -428,6 +443,14 @@ def _approved_export(c: dict, res: dict, *, current: bool) -> None:
             file_name=f"response-v{res['version']}.txt",
             mime="text/plain",
         )
+        references = export_sources(res, prepared["content"])
+        if references:
+            st.download_button(
+                "Download reference record for staff",
+                references,
+                file_name=f"response-v{res['version']}-sources.json",
+                mime="application/json",
+            )
 
 
 def _case_completion(c: dict, res: dict, *, can_record: bool) -> None:
@@ -557,20 +580,19 @@ def _resolution_panel(c: dict) -> None:
 
     current = manual_draft_identity(c, res) is not None
     manual = res.get("author_id") is not None
-    badge = GUARDRAIL_BADGES.get(res["guardrail_status"], res["guardrail_status"])
     st.markdown(f"**Saved response v{res['version']}**")
     if manual:
         st.caption("Staff-authored response. Automated checks were skipped.")
         st.text(f"Reason: {res['author_reason']}")
     else:
-        st.caption(f"Automated checks: {badge}")
+        st.caption(f"Recorded automated verdict · {res['guardrail_status']}")
         _guardrail_strip(res)
         _reasoning(res)
 
     with st.container(border=True):
         st.text(res["draft_text"])
     if res.get("legacy_provenance"):
-        st.caption("Legacy draft: original input provenance is unknown.")
+        st.caption("The original inputs for this older draft are unknown.")
 
     if not current:
         st.warning("The case changed. Reload the current draft before taking an action.")
@@ -607,9 +629,8 @@ complaint_id = st.text_input(
 
 if not complaint_id:
     st.info(
-        "Open a complaint from the Triage Queue, paste a UUID above, or load a real "
-        "example to watch the full pipeline — classification, precedent search, and an "
-        "agent-drafted resolution."
+        "Open a complaint from the Triage Queue, paste its ID or load an example to inspect "
+        "classification, similar reports and any saved response."
     )
     if st.button("🎲 Load an example complaint", type="primary"):
         try:

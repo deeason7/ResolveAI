@@ -4,7 +4,7 @@ The resolution agent's four tools.
 Each tool is a standalone ``async`` function that wraps one capability the
 system already has, and returns a validated schema from ``schemas.agent``:
 
-    1. search_precedents  -> Qdrant similarity search   (vector_store + embedder)
+    1. search_public_reports -> Qdrant rank and PostgreSQL eligibility
     2. lookup_regulations -> Neo4j product->regulation   (graph_store)
     3. check_company_history -> Neo4j company aggregate   (graph_store)
     4. draft_response     -> structured LLM generation    (llm_client)
@@ -23,77 +23,55 @@ call would stall every other coroutine in the process.
 from __future__ import annotations
 
 import asyncio
-import logging
 from dataclasses import dataclass
 
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.database import AsyncSessionLocal
 from app.schemas.agent import (
     CompanyHistoryInput,
     CompanyHistoryResult,
     DraftedResponse,
     DraftResponseInput,
     LookupRegulationsInput,
-    PrecedentResult,
+    PublicComplaintContext,
     RegulationResult,
-    SearchPrecedentsInput,
 )
+from app.schemas.complaint import SimilarityQuery
 from app.services.agent.prompts import (
     SYSTEM_PROMPT,
     build_draft_prompt,
     build_regeneration_prompt,
 )
-from app.services.embedder import embed_text
 from app.services.graph_store import GraphStore, get_default_graph_store
 from app.services.llm_client import LLMClient, LLMResponse, get_llm_client
-from app.services.vector_store import VectorStore, get_default_store
-
-logger = logging.getLogger(__name__)
-
-# Three or more distinct linked violations reads as a pattern, not a one-off.
-REPEAT_OFFENDER_MIN_VIOLATIONS = 3
-
-# --- Tool 1: search_precedents ---
+from app.services.references import select_references
+from app.services.similarity import earlier_public_reports
+from app.services.vector_store import VectorStore
 
 
-async def search_precedents(
-    inp: SearchPrecedentsInput,
+async def search_public_reports(
+    inp: SimilarityQuery,
     *,
     vector_store: VectorStore | None = None,
-) -> list[PrecedentResult]:
-    """Return up to ``inp.limit`` complaints most similar to ``inp.complaint_text``.
-
-    Embeds the narrative, runs a cosine search (optionally product-filtered), and
-    reshapes each hit's payload into a :class:`PrecedentResult`. Payload fields are
-    read with ``.get`` because two payload vintages coexist in the collection (see
-    :class:`PrecedentResult`); a missing key degrades to a blank/None, never a KeyError.
-    """
-    if not inp.complaint_text or not inp.complaint_text.strip():
-        return []  # embed_text raises on empty; nothing to search for anyway
-
-    store = vector_store or await asyncio.to_thread(get_default_store)
-    vector = await asyncio.to_thread(embed_text, inp.complaint_text)
-    filters = {"product": inp.product} if inp.product else None
-    hits = await asyncio.to_thread(store.search_similar, vector, filters, inp.limit)
-
+    session_factory: async_sessionmaker[AsyncSession] = AsyncSessionLocal,
+) -> list[PublicComplaintContext]:
+    """Only earlier public excerpts may be used as background for a response."""
+    async with session_factory() as session:
+        items = await earlier_public_reports(session, inp, vector_store=vector_store)
     return [
-        PrecedentResult(
-            complaint_id=h.complaint_id,
-            narrative_preview=h.payload.get("narrative_preview", ""),
-            sentiment=h.payload.get("sentiment"),
-            company_response=h.payload.get("company_response"),
-            similarity_score=h.score,
+        PublicComplaintContext(
+            complaint_id=str(item.id),
+            date_received=item.date_received.date(),
+            narrative_preview=item.narrative_preview,
+            similarity_score=item.similarity_score,
         )
-        for h in hits
+        for item in items
     ]
 
 
 # --- Tool 2: lookup_regulations ---
-
-
-def _regulation_relevance(product: str, issue: str | None) -> str:
-    """A short, honest 'why this applies' string for the drafting prompt."""
-    if issue:
-        return f"Governs {issue!r} issues for {product!r}."
-    return f"Applies to {product!r} complaints."
 
 
 async def lookup_regulations(
@@ -101,20 +79,10 @@ async def lookup_regulations(
     *,
     graph_store: GraphStore | None = None,
 ) -> list[RegulationResult]:
-    """Return the regulations governing the complaint's product (and issue, if given)."""
+    """Use graph IDs for candidate discovery. Never send raw graph prose to the model."""
     store = graph_store or get_default_graph_store()
-    regs = await store.get_regulations(inp.product, inp.issue)
-    relevance = _regulation_relevance(inp.product, inp.issue)
-    return [
-        RegulationResult(
-            title=r.title,
-            cfr_reference=r.cfr_reference,
-            summary=r.summary,
-            key_provisions=r.key_provisions,
-            relevance=relevance,
-        )
-        for r in regs
-    ]
+    candidates = await store.get_regulations(inp.product, inp.issue)
+    return select_references(inp.product, {row.id for row in candidates})
 
 
 # --- Tool 3: check_company_history ---
@@ -125,12 +93,7 @@ async def check_company_history(
     *,
     graph_store: GraphStore | None = None,
 ) -> CompanyHistoryResult | None:
-    """Return the company's risk profile, or None if it isn't in the graph.
-
-    Maps the graph's :class:`CompanyProfile` onto the agent-facing shape: the
-    product breakdown (already sorted by volume desc in the Cypher query) becomes
-    ``top_products``, and ``repeat_offender`` is derived from the violation count.
-    """
+    """Return descriptive counts without inferring fault from reports."""
     store = graph_store or get_default_graph_store()
     profile = await store.get_company_profile(inp.company_name)
     if profile is None:
@@ -138,10 +101,7 @@ async def check_company_history(
     return CompanyHistoryResult(
         company_name=profile.name,
         total_complaints=profile.total_complaints,
-        risk_score=profile.risk_score,
-        violations=profile.violations,
         top_products=[pb.product for pb in profile.product_breakdown[:5]],
-        repeat_offender=len(profile.violations) >= REPEAT_OFFENDER_MIN_VIOLATIONS,
     )
 
 

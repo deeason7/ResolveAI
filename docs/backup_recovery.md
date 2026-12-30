@@ -104,6 +104,13 @@ then upgraded forward. The current restore refuses a mismatched table inventory
 or schema revision. Do not remove review history to make an old archive fit.
 Downgrading the review migration refuses to proceed once review events exist.
 
+Migration `a81c52e704bf` adds `resolutions.guardrail_checks`. A missing record
+remains SQL NULL across upgrade and restore. Reviewed generated drafts retain
+the source snapshots stored with their checks. Export audit records retain
+the source list and the exact approved response hash. Downgrade refuses to
+discard check records. Verify restore before upgrading any shared database
+and keep a matching application available for each archive.
+
 ## Durable job recovery
 
 The current table inventory includes jobs, request/review identities, payloads,

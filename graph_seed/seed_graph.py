@@ -26,7 +26,6 @@ import argparse
 import asyncio
 import json
 import logging
-import math
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,39 +54,10 @@ log = logging.getLogger("seed_graph")
 
 _HERE = Path(__file__).resolve().parent
 
-# --- Tunables (the risk model lives here on purpose — easy to recalibrate) ---
+# --- Seed limits ---
 
 TOP_COMPANIES_DEFAULT = 500
 NEO4J_BATCH = 1000
-
-# Which company_response values count as a negative signal for risk. "Closed
-# with explanation" is deliberately NOT here — it's the dominant outcome and
-# means "no relief but answered", which would saturate the score if treated as
-# adverse. We count only genuinely bad outcomes.
-ADVERSE_RESPONSES = {"Untimely response", "Closed without relief"}
-
-# risk_score = w_volume * (log-scaled volume) + w_adverse * (adverse rate).
-# Both halves are in [0,1]; weights sum to 1. Tune freely — it's a prior, not
-# a measured truth (Phase 6 can replace it with an outcome-derived score).
-RISK_VOLUME_WEIGHT = 0.5
-RISK_ADVERSE_WEIGHT = 0.5
-
-
-# ---------------- Pure helpers (unit-tested) ----------------
-
-
-def compute_risk_score(total: int, adverse: int, max_total: int) -> float:
-    """Blend complaint volume (log-scaled) with the adverse-response rate.
-
-    Log-scaling volume keeps a company with 50K complaints from being 1000x
-    riskier than one with 50 — risk grows with magnitude, not raw count.
-    """
-    if total <= 0:
-        return 0.0
-    volume_factor = math.log10(total + 1) / math.log10(max_total + 1) if max_total > 1 else 0.0
-    adverse_rate = adverse / total
-    score = RISK_VOLUME_WEIGHT * volume_factor + RISK_ADVERSE_WEIGHT * adverse_rate
-    return round(min(1.0, max(0.0, score)), 4)
 
 
 def match_products_to_regulation(applies_to: list[str], product_names: list[str]) -> list[str]:
@@ -188,13 +158,11 @@ async def mine_postgres(top_n: int) -> dict:
             for r in (
                 await s.execute(
                     corpus_sql(
-                        "SELECT company, count(*) AS total, "
-                        "  sum(CASE WHEN company_response = ANY(:adverse) THEN 1 ELSE 0 END) "
-                        "    AS adverse "
+                        "SELECT company, count(*) AS total "
                         "FROM corpus WHERE company IS NOT NULL "
                         "GROUP BY company ORDER BY total DESC, company ASC LIMIT :limit"
                     ),
-                    {"adverse": list(ADVERSE_RESPONSES), "limit": top_n},
+                    {"limit": top_n},
                 )
             ).mappings()
         ]
@@ -292,8 +260,7 @@ async def _write_graph(session, data, regulations, patterns) -> None:
     await _unwind(
         session,
         "UNWIND $rows AS row MERGE (rp:ResolutionPattern {id: row.id}) "
-        "SET rp.pattern_type = row.pattern_type, rp.description = row.description, "
-        "    rp.success_rate = row.success_rate",
+        "SET rp.pattern_type = row.pattern_type, rp.description = row.description",
         patterns,
     )
     addresses = [
@@ -309,21 +276,10 @@ async def _write_graph(session, data, regulations, patterns) -> None:
     )
 
     # 5. companies (mined) + edges
-    max_total = data["companies"][0]["total"] if data["companies"] else 0
-    company_rows = [
-        {
-            "name": c["company"],
-            "total": int(c["total"]),
-            "risk_score": compute_risk_score(
-                int(c["total"]), int(c["adverse"] or 0), int(max_total)
-            ),
-        }
-        for c in data["companies"]
-    ]
+    company_rows = [{"name": c["company"], "total": int(c["total"])} for c in data["companies"]]
     await _unwind(
         session,
-        "UNWIND $rows AS row MERGE (c:Company {name: row.name}) "
-        "SET c.total_complaints = row.total, c.risk_score = row.risk_score",
+        "UNWIND $rows AS row MERGE (c:Company {name: row.name}) SET c.total_complaints = row.total",
         company_rows,
     )
     await _unwind(
@@ -337,7 +293,8 @@ async def _write_graph(session, data, regulations, patterns) -> None:
         ],
     )
     resp_to_pattern = build_response_to_pattern(patterns)
-    resolved_with = [
+    # The existing edge name stores response categories, regardless of consumer outcome.
+    reported_responses = [
         {
             "company": r["company"],
             "pattern_id": resp_to_pattern[r["company_response"]],
@@ -351,7 +308,7 @@ async def _write_graph(session, data, regulations, patterns) -> None:
         "UNWIND $rows AS row MATCH (c:Company {name: row.company}) "
         "MATCH (rp:ResolutionPattern {id: row.pattern_id}) "
         "MERGE (c)-[res:RESOLVED_WITH]->(rp) SET res.count = row.cnt",
-        resolved_with,
+        reported_responses,
     )
 
 

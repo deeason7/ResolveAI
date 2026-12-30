@@ -7,6 +7,7 @@ pytest tmp_path so we don't have to write into the container's
 """
 
 import csv
+from datetime import datetime
 from pathlib import Path
 
 import pytest_asyncio
@@ -598,7 +599,7 @@ def _fake_vector_search(hits, recorder=None):
 
 
 def _patch_similar(monkeypatch, store):
-    import app.api.routes.complaints as cr
+    import app.services.similarity as cr
 
     monkeypatch.setattr(cr, "embed_text", lambda text: [0.1] * 384)
     monkeypatch.setattr(cr, "get_default_store", lambda: store)
@@ -609,8 +610,18 @@ class TestSimilarComplaints:
         self, client: AsyncClient, analyst_token: str, monkeypatch
     ):
         query = _queued(company="Query", company_response="Closed with explanation")
-        near = _queued(company="Near", company_response="Closed with relief")
-        far = _queued(company="Far", company_response=None)
+        near = _queued(
+            company="Near",
+            cfpb_complaint_id="1",
+            date_received=datetime(2020, 1, 1),
+            company_response="Closed with relief",
+        )
+        far = _queued(
+            company="Far",
+            cfpb_complaint_id="2",
+            date_received=datetime(2020, 1, 2),
+            company_response=None,
+        )
         await _seed_queue(query, near, far)
 
         store = _fake_vector_search([(query.id, 0.999), (near.id, 0.91), (far.id, 0.83)])
@@ -627,9 +638,9 @@ class TestSimilarComplaints:
     async def test_self_exclusion_does_not_shrink_page(
         self, client: AsyncClient, analyst_token: str, monkeypatch
     ):
-        """limit=1 + self as top hit: the +1 over-fetch keeps one real result."""
+        """A one-result page still has room for a match after excluding self."""
         query = _queued(company="Query")
-        near = _queued(company="Near")
+        near = _queued(company="Near", cfpb_complaint_id="3", date_received=datetime(2020, 1, 1))
         await _seed_queue(query, near)
 
         recorder = {}
@@ -643,7 +654,7 @@ class TestSimilarComplaints:
         )
         assert r.status_code == 200
         assert [i["company"] for i in r.json()["items"]] == ["Near"]
-        assert recorder["limit"] == 2
+        assert recorder["limit"] == 51
 
     async def test_product_filter_forwarded_to_store(
         self, client: AsyncClient, analyst_token: str, monkeypatch
@@ -669,7 +680,7 @@ class TestSimilarComplaints:
         import uuid as _uuid
 
         query = _queued(company="Query")
-        near = _queued(company="Near")
+        near = _queued(company="Near", cfpb_complaint_id="3", date_received=datetime(2020, 1, 1))
         await _seed_queue(query, near)
 
         ghost = _uuid.uuid4()  # embedded once, row since deleted
@@ -679,6 +690,32 @@ class TestSimilarComplaints:
         r = await client.get(f"{COMPLAINTS_URL}{query.id}/similar", headers=_auth(analyst_token))
         assert r.status_code == 200
         assert [i["company"] for i in r.json()["items"]] == ["Near"]
+
+    async def test_only_prior_public_reports_with_canonical_product(
+        self, client: AsyncClient, viewer_token: str, monkeypatch
+    ):
+        query = _queued(cfpb_complaint_id="query", date_received=datetime(2024, 1, 5, 15))
+        cases = [
+            _queued(cfpb_complaint_id="later", date_received=datetime(2024, 1, 6)),
+            _queued(cfpb_complaint_id="same", date_received=datetime(2024, 1, 5)),
+            _queued(cfpb_complaint_id="undated"),
+            _queued(cfpb_complaint_id=" ", date_received=datetime(2024, 1, 4)),
+            _queued(cfpb_complaint_id=None, date_received=datetime(2024, 1, 4)),
+            _queued(
+                cfpb_complaint_id="different", product="Loan", date_received=datetime(2024, 1, 4)
+            ),
+            _queued(cfpb_complaint_id="eligible", date_received=datetime(2024, 1, 4)),
+        ]
+        await _seed_queue(query, *cases)
+        _patch_similar(monkeypatch, _fake_vector_search([(c.id, 0.88) for c in cases]))
+        reply = await client.get(
+            f"{COMPLAINTS_URL}{query.id}/similar",
+            params={"product": "Credit card", "limit": 1},
+            headers=_auth(viewer_token),
+        )
+        assert reply.status_code == 200
+        assert reply.json()["scope"] == "earlier_public"
+        assert [item["id"] for item in reply.json()["items"]] == [str(cases[-1].id)]
 
     async def test_unknown_complaint_returns_404(
         self, client: AsyncClient, analyst_token: str, monkeypatch

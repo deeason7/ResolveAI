@@ -35,14 +35,15 @@ classification evidence. There is no measured reviewer-time saving or recall
 improvement attached to this queue yet.
 """,
     "Complaint Detail": """
-**Similarity, not proven precedent.** Qdrant searches 384-dimensional embeddings;
-the similar-complaint endpoint hydrates matches from PostgreSQL and excludes the
-query case. Historical response categories do not prove successful remediation.
-Retrieval relevance and latency need workload-specific evaluation.
+**Similar public reports.** Qdrant ranks candidate IDs. PostgreSQL supplies the
+text and filters out the current case, submissions without a public source ID
+and records from the same day or later. A response category cannot establish
+what happened to the consumer.
 
-**Limited checks.** Pattern matching, citation-title matching and a tone judge
-provide signals. They do not establish factual/legal accuracy. The current UI can
-show an unrun tone layer as passed; inspect actual recorded violations and context.
+**Limited checks.** Each automated draft records structure, content patterns,
+dated source matches and tone separately. A skipped or unavailable check
+has no passing result. Older drafts may lack this evidence. Reviewers still
+need to verify claims, exceptions and current applicability.
 
 **Exact saved-draft review.** Approval sends the displayed draft ID and case
 version. A short case lock and immutable review event bind the decision to that
@@ -51,13 +52,9 @@ new revisions and require explicit review without automated checks. Export uses
 the approved revision. Simulated delivery and case closure are separate actions.
 """,
     "Analytics": """
-**Mixed sources.** SQL produces complaint aggregates; the company table supplements
-them with Neo4j-derived scores and reference links. Missing graph data reduces
-coverage. These heuristic scores are not independently validated risk estimates.
-
-**Known growth limits.** The page makes serial graph calls for company profiles.
-Measure query count and page latency before increasing the dataset or claiming
-interactive performance at a particular scale.
+**Complaint counts.** The table uses one PostgreSQL aggregate for the companies
+shown. Urgency and sentiment describe the recorded labels. Assessing a company
+would require additional evidence, including how many consumers it serves.
 """,
     "Graph Explorer": """
 **Bounded graph queries.** APOC supplies a neighborhood with a capped traversal

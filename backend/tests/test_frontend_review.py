@@ -169,3 +169,67 @@ def test_cached_old_draft_is_not_presented_as_the_approved_response():
         case, {"review_action": "approved"}
     )
     assert "unverified" in review.approval_notice({"status": "resolved"}, {})
+
+
+@pytest.mark.parametrize("status", ["failed", "passed", "escalated", "pending"])
+def test_old_verdict_never_guesses_a_layer_pass(status):
+    draft = {"guardrail_status": status, "guardrail_violations": None}
+    assert set(review.recorded_checks(draft).values()) == {"unknown"}
+    draft["guardrail_violations"] = [{"layer": "structural", "code": "too_short"}]
+    actual = review.recorded_checks(draft)
+    assert actual["structural"] == "failed" and actual["tone"] == "unknown"
+
+
+def test_check_results_preserve_skipped_and_unavailable():
+    checks = {
+        "structural": "passed",
+        "content_safety": "passed",
+        "regulatory_accuracy": "skipped",
+        "tone": "unavailable",
+    }
+    assert review.recorded_checks({"guardrail_checks": checks}) == checks
+    assert set(review.recorded_checks({"author_id": "a"}).values()) == {"skipped"}
+    assert (
+        review.recorded_checks({"guardrail_checks": {"tone": "unknown-value"}})["tone"] == "unknown"
+    )
+    old = {"guardrail_violations": [{"layer": "tone", "code": "judge_unavailable"}]}
+    assert review.recorded_checks(old)["tone"] == "unavailable"
+
+
+def test_source_export_is_separate_and_bound_to_the_approved_bytes():
+    import hashlib
+
+    from app.services.references import CREDIT_REPORT
+
+    text = "A historical reference — " + CREDIT_REPORT.citation.label + "\n"
+    sources = [CREDIT_REPORT.model_dump(mode="json")]
+    draft = {
+        "id": "revision",
+        "version": 4,
+        "review_action": "approved",
+        "draft_text": text,
+        "guardrail_checks": {"sources": sources},
+    }
+    content = text.encode()
+    assert json.loads(review.export_sources(draft, content)) == {
+        "resolution_id": "revision",
+        "version": 4,
+        "draft_sha256": hashlib.sha256(content).hexdigest(),
+        "sources": sources,
+    }
+    assert review.export_sources(draft, content.rstrip()) is None
+    assert review.export_sources({**draft, "review_action": None}, content) is None
+    assert review.export_sources({**draft, "guardrail_checks": None}, content) is None
+
+
+def test_existing_verdict_and_current_source_match_contract():
+    legacy = {"guardrail_status": "passed"}
+    assert review.generated_draft_approvable(legacy)
+    checks = dict.fromkeys(review.CHECK_LABELS, "passed")
+    current = {**legacy, "guardrail_checks": checks}
+    assert not review.generated_draft_approvable(current)
+    assert review.recorded_checks(current)["regulatory_accuracy"] == "unknown"
+    checks["regulatory_accuracy"] = "skipped"
+    assert review.generated_draft_approvable(current)
+    checks["tone"] = "unavailable"
+    assert not review.generated_draft_approvable(current)

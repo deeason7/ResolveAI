@@ -107,6 +107,9 @@ collection for a clean rebuild and retain the previous one for rollback.
 4. Confirm successful completion and a healthy optimizer. Test product-filtered
    and unfiltered queries using fresh embeddings. Check input revisions, query
    case exclusion on the similarity route, public previews and staff privacy.
+   Verify a fixed dated public case with a known earlier eligible neighbor.
+   Check that a case with no eligible match can return an empty list. A monitor
+   that requires a nonempty list needs a known positive fixture before rollout.
    A failed build can leave a partially filled target. Keep it out of service,
    investigate the error and use a fresh name for the retry. The command
    never changes routing or deletes collections.

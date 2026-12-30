@@ -5,12 +5,14 @@ import uuid
 from datetime import datetime
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.complaint import Complaint, ComplaintStatus
 from app.models.resolution import GuardrailStatus, Resolution
 from app.models.review_event import ReviewEvent
+from app.schemas.guardrails import GuardrailChecks
 
 TERMINAL_STATUSES = {ComplaintStatus.response_approved, ComplaintStatus.resolved}
 
@@ -145,8 +147,18 @@ async def review_revision(
             raise conflict("Confirm that you reviewed the exact manual draft")
         if resolution.guardrail_status != GuardrailStatus.pending:
             raise conflict("The manual draft has an unexpected guardrail state")
-    elif action == "approved" and resolution.guardrail_status != GuardrailStatus.passed:
-        raise conflict("The draft did not pass guardrails; reject it with feedback")
+    elif action == "approved":
+        if resolution.guardrail_status != GuardrailStatus.passed or resolution.guardrail_violations:
+            raise conflict("The draft did not pass guardrails. Reject it with feedback")
+        # Preserve the existing review contract for pre-migration aggregate
+        # verdicts. A recorded layer result must agree with the overall verdict.
+        if resolution.guardrail_checks is not None:
+            try:
+                checks = GuardrailChecks.model_validate(resolution.guardrail_checks)
+            except ValidationError:
+                raise conflict("The draft has invalid check results") from None
+            if not checks.passed or not checks.matches_text(resolution.draft_text):
+                raise conflict("The draft has conflicting check results")
     advance_case(complaint)
     complaint.status = (
         ComplaintStatus.response_approved

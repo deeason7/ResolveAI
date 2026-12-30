@@ -10,13 +10,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlmodel import select
 
+from app.api.routes.resolutions import _read_revisions
 from app.database import get_session
 from app.models.complaint import ClassificationState, Complaint, ComplaintStatus
 from app.models.job import Job, JobKind, JobStatus
 from app.models.resolution import GuardrailStatus, Resolution
 from app.models.review_event import ReviewEvent
 from app.models.user import User, UserRole
-from app.services.case_transitions import advance_case, lock_case
+from app.services.case_transitions import advance_case, lock_case, review_revision
 from app.services.jobs import claim_job, enqueue_job
 from app.workers.resolution_worker import ResolutionWorker
 from tests.test_api_resolutions import _DUMMY_USER, _build_app
@@ -54,6 +55,24 @@ async def seed(factory, *, draft=True):
             session.add(resolution)
         await session.commit()
         return case, resolution
+
+
+async def test_read_only_history_sees_one_committed_version_during_approval(pg_sessionmaker):
+    case, draft = await seed(pg_sessionmaker)
+    async with pg_sessionmaker() as writer, pg_sessionmaker() as reader:
+        await review_revision(
+            writer, case.id, draft.id, case.case_version, _DUMMY_USER.id, action="approved"
+        )
+        await writer.flush()
+        await reader.exec(text("SET TRANSACTION READ ONLY"))
+        await reader.exec(text("SET LOCAL lock_timeout = '2s'"))
+        (before,) = await _read_revisions(reader, case.id)
+        assert (before.id, before.case_version, before.review_action) == (draft.id, 1, None)
+        await writer.commit()
+
+        (after,) = await _read_revisions(reader, case.id, latest_only=True)
+        assert (after.id, after.case_version, after.review_action) == (draft.id, 2, "approved")
+        assert before.draft_text == after.draft_text == draft.draft_text
 
 
 async def queue_and_claim(factory, case):

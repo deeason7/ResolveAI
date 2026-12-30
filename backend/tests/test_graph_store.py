@@ -86,7 +86,10 @@ class TestCompanyProfile:
         profile = await store.get_company_profile("Wells Fargo")
         assert isinstance(profile, CompanyProfile)
         assert profile.total_complaints == 1200
-        assert profile.violations == ["Fair Credit Reporting Act"]
+        assert profile.model_dump()["violations"] == []
+        assert profile.model_dump()["risk_score"] is None
+        query = driver.execute_query.call_args.args[0]
+        assert "VIOLATED" not in query and "risk_score" not in query
         assert profile.product_breakdown[0].product == "Mortgage"
         assert profile.product_breakdown[0].count == 800
 
@@ -181,6 +184,8 @@ class TestResolutionPatterns:
         patterns = await store.get_resolution_patterns("Fees", company="ACME")
         assert isinstance(patterns[0], ResolutionPattern)
         assert patterns[0].company_usage_count == 12
+        assert patterns[0].model_dump()["success_rate"] is None
+        assert "success_rate" not in driver.execute_query.call_args.args[0]
 
     async def test_null_company_usage(self, store, driver):
         driver.execute_query.return_value = _eager(
@@ -233,6 +238,7 @@ class TestUpsert:
         # one write for the company/product edge
         query = driver.execute_query.call_args_list[1][0][0]
         assert "HAS_COMPLAINTS_ABOUT" in query
+        assert "c.total_complaints = coalesce(c.total_complaints, 0) + 1" in query
         assert driver.execute_query.call_args_list[1][1]["company"] == "ACME"
 
     async def test_product_and_issue_increment(self, store, driver):
@@ -240,12 +246,12 @@ class TestUpsert:
         query = driver.execute_query.call_args_list[1][0][0]
         assert "HAS_ISSUE" in query
 
-    async def test_regulations_create_violated_edges(self, store, driver):
-        await store.upsert_complaint_entities(
-            "cid", "ACME", None, None, regulations=["FCRA", "TILA"]
-        )
-        queries = [c[0][0] for c in driver.execute_query.call_args_list]
-        assert sum("VIOLATED" in q for q in queries) == 2
+    async def test_company_without_product_still_counts_once(self, store, driver):
+        await store.upsert_complaint_entities("cid", "ACME", None, None)
+        query = driver.execute_query.call_args.args[0]
+        assert "VIOLATED" not in query and "HAS_COMPLAINTS_ABOUT" not in query
+        assert "c.total_complaints = coalesce(c.total_complaints, 0) + 1" in query
+        assert "receipt.applied = false" in query and "receipt.applied = true" in query
 
     async def test_all_none_is_noop(self, store, driver):
         await store.upsert_complaint_entities("cid", None, None, None)
@@ -282,25 +288,31 @@ def _load_seed_module():
 seed_graph = _load_seed_module()
 
 
-class TestRiskScore:
-    def test_zero_complaints_is_zero(self):
-        assert seed_graph.compute_risk_score(0, 0, 100) == 0.0
+class TestDescriptiveGraph:
+    def test_seeded_response_categories_have_no_success_estimates(self):
+        patterns = seed_graph._load_json("resolution_patterns.json")
+        assert patterns and all("success_rate" not in pattern for pattern in patterns)
+        assert all(pattern["pattern_type"] in pattern["response_values"] for pattern in patterns)
 
-    def test_bounded_zero_to_one(self):
-        s = seed_graph.compute_risk_score(500, 500, 1000)  # 100% adverse
-        assert 0.0 <= s <= 1.0
-
-    def test_volume_is_log_scaled(self):
-        # 10x the volume should not 10x the score (log compression)
-        small = seed_graph.compute_risk_score(100, 0, 100_000)
-        big = seed_graph.compute_risk_score(1000, 0, 100_000)
-        assert big > small
-        assert big < small * 10
-
-    def test_adverse_rate_raises_score(self):
-        clean = seed_graph.compute_risk_score(1000, 0, 10_000)
-        dirty = seed_graph.compute_risk_score(1000, 1000, 10_000)
-        assert dirty > clean
+    @pytest.mark.parametrize("unsupported", ["risk_score", "success_rate", "VIOLATED"])
+    async def test_seed_queries_keep_reported_counts_without_inferences(self, unsupported):
+        tx = AsyncMock()
+        await seed_graph._write_graph(
+            tx,
+            {
+                "products": ["Card"],
+                "issues": ["Fee"],
+                "product_issue": [],
+                "companies": [{"company": "Bank", "total": 5}],
+                "company_product": [{"company": "Bank", "product": "Card", "cnt": 3}],
+                "company_response": [{"company": "Bank", "company_response": "Closed", "cnt": 2}],
+            },
+            [],
+            seed_graph._load_json("resolution_patterns.json"),
+        )
+        queries = " ".join(call.args[0] for call in tx.run.await_args_list)
+        assert "c.total_complaints" in queries and "res.count" in queries
+        assert unsupported not in queries
 
 
 class TestFuzzyMatch:
