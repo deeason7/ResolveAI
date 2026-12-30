@@ -17,18 +17,22 @@ _STACK_FOOTER = (
 
 _NOTES = {
     "Dashboard": """
-**Shared aggregate payload.** Cards and chart windows reuse daily buckets instead
-of loading complaint narratives into the browser. Date windows anchor to the
-newest complaint, which makes historical records visible.
+**Date windows.** Cards and the sentiment chart share daily counts. The default
+reference date is the busiest day in the trend results. Select another date
+to compare a different period.
 
 **Coverage matters.** Unclassified volume remains visible. Imported records,
 classified records, drafted responses and approved cases are different counts.
 Sentiment describes a model/teacher label, not a verified customer outcome.
 """,
     "Triage Queue": """
-**Database ordering and pagination.** Filters and sorting run in SQL; rows carry
-narrative previews and the detail endpoint loads the full text. Explicit
-`NULLS LAST` keeps unscored rows from leading a descending PostgreSQL sort.
+**Staff views.** One query reads the latest draft, review and matching jobs
+before counting and paging. Failed indexing work leaves staff review available.
+Public reports and cases with unknown legacy outcomes have separate views.
+The general queue is available to viewers and can mix record types.
+
+**Ordering.** Higher recorded priority and urgency come first. Cases without
+scores sort last. Creation time and the case ID break ties.
 
 **Priority is a suggestion.** Review the original complaint and unavailable/stale
 classification evidence. There is no measured reviewer-time saving or recall

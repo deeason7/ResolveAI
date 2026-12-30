@@ -18,6 +18,7 @@ from pyvis.network import Network
 import api_client
 import tour
 from api_client import ApiError
+from freshness import refresh_control
 
 DEFAULT_NODE = "EQUIFAX, INC."
 PENDING_KEY = "graph_center_pending"
@@ -84,7 +85,7 @@ def _render_network(nodes: list[dict], edges: list[dict]) -> None:
     st.iframe(net.generate_html(notebook=False), height=620)
 
 
-def _inspect_panel(nodes: list[dict]) -> None:
+def _inspect_panel(nodes: list[dict], *, refresh: bool) -> None:
     by_id = {n["id"]: n for n in nodes}
     chosen_id = st.selectbox(
         "Inspect node",
@@ -95,6 +96,8 @@ def _inspect_panel(nodes: list[dict]) -> None:
 
     if "Company" in node.get("labels", []):
         try:
+            if refresh:
+                api_client.company_profile.clear(_display_name(node))
             profile = api_client.company_profile(_display_name(node))
         except ApiError:
             st.caption("No graph profile for this company.")
@@ -139,6 +142,10 @@ if not node_query.strip():
     st.info("Name a node to start exploring — try a company from the Triage Queue.")
     st.stop()
 
+refresh = refresh_control("Refresh graph", "Graph results and company profiles")
+if refresh:
+    api_client.graph_explore.clear(node_query.strip(), depth=depth)
+
 try:
     with st.spinner("Traversing the graph…"):
         neighborhood = api_client.graph_explore(node_query.strip(), depth=depth)
@@ -163,4 +170,4 @@ canvas, panel = st.columns([3, 1])
 with canvas:
     _render_network(nodes, edges)
 with panel:
-    _inspect_panel(nodes)
+    _inspect_panel(nodes, refresh=refresh)

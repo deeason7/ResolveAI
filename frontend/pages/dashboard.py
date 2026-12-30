@@ -1,15 +1,7 @@
-"""
-Dashboard Home — the at-a-glance view.
+"""The dashboard defaults to the busiest day in the returned trend data.
 
-One trends fetch (365 days of daily buckets) feeds the metric cards, the
-trend deltas, and the sentiment donut; slicing windows client-side with
-pandas beats four near-identical aggregate calls per rerun. The heatmap,
-company bar, and activity feed each have their own endpoint.
-
-Card/donut windows anchor to the latest event date in the data, not
-wall-clock today — the CFPB dump's date_received ends in the past, so a
-"today" window would always read zero. A date_input overrides the anchor;
-once live submissions arrive the default lands on the real today anyway.
+The cards and sentiment chart reuse the same daily counts. Recent activity
+comes from the live complaint list. The remaining charts use cached summaries.
 """
 
 from __future__ import annotations
@@ -23,6 +15,7 @@ import streamlit as st
 import api_client
 import tour
 from api_client import ApiError
+from freshness import refresh_charts
 from theme import PLOT_MARGIN, SENTIMENT_COLORS
 
 
@@ -156,6 +149,7 @@ def _recent_activity() -> None:
 
 st.title("📊 Dashboard")
 tour.render("dashboard")
+refresh_charts(10)
 
 try:
     trends = api_client.sentiment_trends(days=365)

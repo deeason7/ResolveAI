@@ -5,6 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 import api_client
+import tour
 from api_client import ApiError
 from theme import DEMO_HINT
 
@@ -12,7 +13,9 @@ from theme import DEMO_HINT
 def _stage_board(board: dict) -> None:
     st.subheader("Pipeline")
     cols = st.columns(5)
-    cols[0].metric("Queued", f"{board['pending']:,}", help="Awaiting classification")
+    cols[0].metric(
+        "Pending", f"{board['pending']:,}", help="Awaiting classification. See job counts below."
+    )
     cols[1].metric("Classified", f"{board['classified']:,}", help="Classification recorded")
     cols[2].metric(
         "In resolution",
@@ -27,9 +30,9 @@ def _stage_board(board: dict) -> None:
     cols[4].metric(
         "Response approved",
         f"{board['response_approved']:,}",
-        help="Saved text approved; delivery and outcome unrecorded",
+        help="Includes cases awaiting delivery, awaiting an outcome and already closed.",
     )
-    st.caption(f"Legacy approvals: {board['resolved']:,}; delivery and outcomes unknown.")
+    st.caption(f"Delivery and outcomes are unknown for {board['resolved']:,} legacy approvals.")
     st.metric(
         "Classification unavailable — needs triage",
         f"{board['classification_unavailable']:,}",
@@ -37,8 +40,8 @@ def _stage_board(board: dict) -> None:
     )
     if board["classification_unavailable"]:
         st.warning(
-            "Review unavailable classifications in the Triage Queue using the Needs triage filter. "
-            "Existing labels, if present, are marked stale."
+            "In the staff queue, check Blocked for manual triage and In progress for retries. "
+            "Unavailable classifications can include historical reports."
         )
 
 
@@ -53,6 +56,7 @@ def _job_row(info: dict) -> None:
 
 
 st.title("⚙️ Workspace")
+tour.render("workspace")
 
 try:
     board = api_client.workspace_board()
@@ -67,7 +71,9 @@ head = st.columns([1, 4])
 with head[0]:
     if st.button("🔄 Refresh", width="stretch"):
         st.rerun()
-st.caption(f"{board['total']:,} complaints in the system — Refresh to re-poll the pipeline.")
+st.caption(
+    f"All {board['total']:,} records, including public reports. Refresh to update case and job counts."
+)
 
 _stage_board(board)
 
@@ -80,7 +86,8 @@ st.caption(
     "Accepted follow-up work is retained. Failed jobs need staff inspection."
 )
 
-staff = (api_client.current_user() or {}).get("role") in {"admin", "analyst"}
+demo = api_client.is_demo()
+staff = not demo and (api_client.current_user() or {}).get("role") in {"admin", "analyst"}
 if staff:
     try:
         failures = api_client.failed_jobs()
@@ -116,7 +123,6 @@ st.caption(
     "Start with a small batch. If classification providers fail, cases remain visible as "
     "unavailable and need manual triage. No urgency or response draft is inferred from the failure."
 )
-demo = api_client.is_demo()
 left, right = st.columns(2)
 
 with left:

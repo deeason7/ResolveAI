@@ -44,12 +44,15 @@ from app.schemas.complaint import (
     ManualClassificationRequest,
     SimilarComplaintsResponse,
     SimilarityQuery,
+    StaffQueueResponse,
+    WorkView,
 )
 from app.services.classification_triage import save_manual_classification
-from app.services.data_ingestion import ingest_cfpb_csv
+from app.services.data_ingestion import InvalidImport, ingest_cfpb_csv
 from app.services.job_requests import admit, fingerprint, replay, request_identity
 from app.services.jobs import enqueue_job
 from app.services.similarity import earlier_public_reports
+from app.services.work_queue import staff_queue
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/complaints", tags=["complaints"])
@@ -110,10 +113,11 @@ ACTIONABLE_STATUSES = (
 
 # NOTE: declared before /{complaint_id} — route matching is declaration-order,
 # and the path-param route would otherwise swallow "queue" as a (bad) UUID.
-@router.get("/queue", response_model=ComplaintQueueResponse)
+@router.get("/queue", response_model=StaffQueueResponse | ComplaintQueueResponse)
 async def triage_queue(
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
+    work_view: WorkView | None = Query(default=None),
     status_: ComplaintStatus | None = Query(default=None, alias="status"),
     classification_outcome: ClassificationState | None = Query(default=None),
     sentiment: str | None = Query(default=None, max_length=50),
@@ -123,15 +127,14 @@ async def triage_queue(
     company: str | None = Query(default=None, max_length=255),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-) -> ComplaintQueueResponse:
-    """Triage queue: highest-priority complaints first.
+) -> ComplaintQueueResponse | StaffQueueResponse:
+    """Show complaints by descending priority and urgency, with unscored cases last.
 
-    Order is priority_score desc, then urgency desc, then oldest-first as the
-    tiebreak (two equally urgent complaints shouldn't queue-jump by recency).
-    NULLS LAST is explicit because Postgres sorts nulls first on desc and
-    SQLite sorts them last — without it, prod would lead with unscored rows
-    while tests happily passed.
+    Staff can request a work view to separate cases by their next step.
+    Omitting it preserves the general queue. Creation time and ID break ties.
     """
+    if work_view is not None:
+        require_writer(user)
     if urgency_min is not None and urgency_max is not None and urgency_min > urgency_max:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -143,7 +146,7 @@ async def triage_queue(
         conditions.append(Complaint.classification_outcome == classification_outcome)
     if status_ is not None:
         conditions.append(Complaint.status == status_)
-    else:
+    elif work_view is None:
         pending_outcome = (
             ClassificationState.pending
             if classification_outcome == ClassificationState.pending
@@ -176,11 +179,15 @@ async def triage_queue(
     if company is not None:
         conditions.append(Complaint.company == company)
 
+    if work_view is not None:
+        return await staff_queue(session, work_view, conditions, limit=limit, offset=offset)
+
     count_stmt = select(func.count(Complaint.id))
     queue_stmt = select(Complaint).order_by(
         Complaint.priority_score.desc().nulls_last(),
         Complaint.urgency.desc().nulls_last(),
         Complaint.created_at.asc(),
+        Complaint.id.asc(),
     )
     for cond in conditions:
         count_stmt = count_stmt.where(cond)
@@ -338,15 +345,13 @@ async def bulk_import(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"path must be under one of {[str(r) for r in ALLOWED_IMPORT_ROOTS]}",
         )
-    if not csv_path.exists():
+    if not csv_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CSV not found")
 
-    logger.info("bulk import requested: %s (batch_size=%d)", csv_path, body.batch_size)
-    result = await ingest_cfpb_csv(csv_path, batch_size=body.batch_size)
-    return BulkImportResponse(
-        rows_read=result.rows_read,
-        rows_inserted=result.rows_inserted,
-        rows_skipped=result.rows_skipped,
-        batches=result.batches,
-        elapsed_seconds=result.elapsed_seconds,
-    )
+    try:
+        result = await ingest_cfpb_csv(csv_path, batch_size=body.batch_size)
+    except InvalidImport as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from None
+    return BulkImportResponse.model_validate(result, from_attributes=True)

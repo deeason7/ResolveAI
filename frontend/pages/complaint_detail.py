@@ -23,6 +23,7 @@ from classification import (
     classification_notice,
     displayed_triage,
 )
+from freshness import refresh_control
 from review import (
     CHECK_LABELS,
     EDITOR_KEY,
@@ -195,12 +196,25 @@ def _similar_panel(c: dict) -> None:
         help="Restrict the vector search to complaints about the same product",
     )
     product = c["product"] if same_product and c["product"] else None
+    lookup = (c["id"], product)
+    if refresh_control("Refresh matches", "Similar reports"):
+        api_client.similar_complaints.clear(c["id"], limit=5, product=product)
+        st.session_state.pop("failed_lookup", None)
+    # Saving or editing a response reruns the whole page. Do not repeat
+    # an unavailable, optional lookup on every interaction.
+    if st.session_state.get("failed_lookup") == lookup:
+        st.warning("Similarity search is temporarily unavailable. Select Refresh matches to retry.")
+        return
+    st.session_state.pop("failed_lookup", None)
     try:
         with st.spinner("Searching nearest narratives…"):
             response = api_client.similar_complaints(c["id"], limit=5, product=product)
     except ApiError as exc:
-        if exc.status_code == 503:
-            st.warning("Similarity search is temporarily unavailable.")
+        if exc.status_code in {0, 429, 500, 502, 503, 504}:
+            st.session_state["failed_lookup"] = lookup
+            st.warning(
+                "Similarity search is temporarily unavailable. Select Refresh matches to retry."
+            )
             return
         raise
 
@@ -578,7 +592,9 @@ def _resolution_panel(c: dict) -> None:
             _generate_button(c)
         return
 
-    current = manual_draft_identity(c, res) is not None
+    displayed = manual_draft_identity(c, res) is not None
+    revision = c.get("input_revision")
+    current = displayed and type(revision) is int and revision == res.get("input_revision")
     manual = res.get("author_id") is not None
     st.markdown(f"**Saved response v{res['version']}**")
     if manual:
@@ -594,8 +610,10 @@ def _resolution_panel(c: dict) -> None:
     if res.get("legacy_provenance"):
         st.caption("The original inputs for this older draft are unknown.")
 
-    if not current:
+    if not displayed:
         st.warning("The case changed. Reload the current draft before taking an action.")
+    elif not current:
+        st.warning("This draft uses earlier case inputs. A new revision is required before review.")
     if terminal:
         notice = approval_notice(c, res)
         if notice:

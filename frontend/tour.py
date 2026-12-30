@@ -38,9 +38,9 @@ STEPS = [
     {
         "page": "triage_queue",
         "file": "pages/triage_queue.py",
-        "title": "The morning worklist",
-        "body": "Sort and filter complaints by their recorded priority. Read the original "
-        "narrative before relying on a model's urgency judgment.",
+        "title": "The triage queue",
+        "body": "Read the narrative before relying on a priority score. The general queue "
+        "can include historical public reports. Staff can filter by the next step.",
         "try": "Select any row, then hit **🔍 Open detail**.",
     },
     {
@@ -72,7 +72,7 @@ STEPS = [
     {
         "page": "graph_explorer",
         "file": "pages/graph_explorer.py",
-        "title": "Institutional memory, drawn",
+        "title": "Explore related records",
         "body": "Explore companies, products, issues, and seeded reference material. "
         "A graph link alone does not establish that a rule applies to a complaint.",
         "try": "Search any company, pick a node, and **🧭 Explore from here**.",
@@ -80,18 +80,17 @@ STEPS = [
     {
         "page": "workspace",
         "file": "pages/workspace.py",
-        "title": "The engine room",
-        "body": "Inspect recorded case states and available worker information. "
-        "Response approval records saved text approval; delivery and outcome remain unrecorded.",
-        "try": "Compare the **Pipeline** counts with the queue; staff controls require "
-        "write access.",
+        "title": "Case and job status",
+        "body": "The board includes historical reports. An approved response can still be "
+        "waiting for delivery or an outcome.",
+        "try": "Compare the **Pipeline** counts with the processing jobs.",
     },
     {
         "page": "llmops",
         "file": "pages/llmops.py",
         "title": "Inspect recorded model activity",
-        "body": "Explore logged calls, estimated cost, latency, and violations. "
-        "This is incomplete call telemetry, not a total operating-cost or safety report.",
+        "body": "Explore recorded calls, estimated cost, latency and violations. "
+        "Some activity and costs are outside these logs.",
         "try": "Hover the routing donut — provider none means no model produced that result.",
     },
     {

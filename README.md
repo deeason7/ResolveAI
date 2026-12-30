@@ -78,12 +78,19 @@ detail page.
 |---|---|
 | Dashboard | Volume, date windows, classification coverage, product/company aggregates |
 | Intake | Staff submission of synthetic complaints and direct access to the saved case |
-| Triage Queue | Server-side filtering, ordering and pagination |
+| Triage Queue | Separate staff views for ready, blocked, processing, completed, legacy and public records. Each row gives a reason and next step. |
 | Complaint Detail | Manual triage, response revisions, exact approval, audited export and simulated case completion |
 | Analytics | Trends, company complaint counts and recorded severity |
 | Graph Explorer | Company/product/issue/reference relationships |
 | LLMOps Observatory | Logged usage, estimated cost, latency and violations; incomplete attempt coverage |
 | Workspace | Case counts, durable job backlog/failures and staff batch/retry controls |
+
+In **Triage Queue**, staff start with **Ready for staff**. Open **Blocked**
+for failed work and stale drafts, including cases that can continue manually.
+The general viewer queue can include public imports. The [queue contract](docs/api_reference.md#staff-queue-views)
+explains how the server chooses each group. The dashboard labels cached
+results and offers refresh controls. Refreshing the display reads existing
+data. A similarity refresh can recompute an embedding. Refreshing leaves the stored indexes unchanged.
 
 ## Model experiment and checks
 
@@ -95,11 +102,11 @@ contract, and labels are teacher-generated rather than independently established
 gold. [The fine-tuning guide](docs/fine_tuning_guide.md) preserves the historical
 numbers, explains the macro-F1 reporting difference, and defines a fair rerun.
 
-Draft checks cover structural keywords, selected prohibited phrases, numeric PII
-patterns, citation-title matches and model-scored tone. They do not verify law,
-factual support or complete PII removal. Raw narrative/context can reach a cloud
-provider before output redaction. Reviewers must inspect the original evidence;
-a green check is not a compliance certification.
+Draft checks cover structural keywords, selected prohibited phrases, numeric
+PII patterns, exact matches to dated source excerpts and model-scored tone.
+An omitted check can be skipped or unavailable. Reviewers still need to assess
+facts, applicability and sensitive data. A cloud provider can receive the
+narrative and context before output redaction.
 
 ## Stack
 

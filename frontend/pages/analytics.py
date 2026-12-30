@@ -9,6 +9,7 @@ import streamlit as st
 import api_client
 import tour
 from api_client import ApiError
+from freshness import refresh_charts
 from theme import PLOT_MARGIN, SENTIMENT_COLORS
 
 SCORECARD_COMPANIES = 15
@@ -117,6 +118,7 @@ def _company_summary() -> None:
 
 st.title("📈 Analytics")
 tour.render("analytics")
+refresh_charts(SCORECARD_COMPANIES)
 
 try:
     _weekly_trend()

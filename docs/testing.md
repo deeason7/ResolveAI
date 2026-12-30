@@ -118,6 +118,11 @@ commit during inference; recovery includes the new metadata. The uniqueness race
 establishes the database backstop; it does not claim
 that every API currently handles that conflict correctly.
 
+The staff queue tests read from a second connection during an uncommitted
+edit and follow the saved response through review, delivery and closure.
+The import tests replay the default 10,000-row API batch and check stored
+IDs, date handling, duplicate counts and separation from staff work.
+
 Stop only the disposable container created above when finished:
 
 ```sh
@@ -173,7 +178,23 @@ dashboard charts and graph, changes the graph center and follows a staff
 logout into a viewer session. The detail page must open empty without
 requesting the previous case. Other page tests exercise a renamed graph node,
 source display, skipped checks, unavailable judging, stale review and an older
-API without a verified similarity scope. Verify actual browser behavior separately.
+API without a verified similarity scope. Queue tests cover the general viewer
+response, a server that ignores the work filter, page reset, visible reasons
+and an empty ready queue with blocked work. The tour tests open each step
+on its page during an API outage, including Workspace and the final step.
+Refresh tests check the selected filter and verify that reloading one company
+limit leaves another cached.
+
+For a browser check, use two disposable staff accounts and synthetic data.
+Save a manual response while inference is unavailable, sign out, open the
+case from the second account's queue and approve the exact saved revision.
+Verify that recording delivery changes the next action and that only closure
+moves it to Completed. Also finish the demo tour as a viewer. Check both
+dashboard release orders. An older server may ignore `work_view` and return
+the general queue. The dashboard must warn the reviewer in that case.
+During a similarity timeout, the reviewer should still have access to the
+editor. A rerun should wait for **Refresh matches** before retrying the same
+failed lookup. An access denial must still stop the page.
 
 ## Deployment verification
 

@@ -1,16 +1,14 @@
-"""
-Pydantic request/response schemas for the complaints API.
+"""Complaint request and response contracts.
 
-ORM (app.models.complaint.Complaint) defines the row shape; these define
-the wire shape. Keeping them separate lets the table evolve without
-breaking the contract, and prevents accidentally exposing internal
-fields like priority_score before it's been calibrated.
+Queue rows expose a preview and the recorded priority. Staff responses also
+describe the work state without including job payloads or draft text.
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -151,6 +149,29 @@ class ComplaintQueueResponse(BaseModel):
     offset: int
 
 
+class WorkView(str, Enum):
+    ready = "ready"
+    blocked = "blocked"
+    processing = "processing"
+    completed = "completed"
+    history = "history"
+    public = "public"
+
+
+class StaffQueueItem(ComplaintQueueItem):
+    work_reason: str
+    next_action: str
+
+
+class StaffQueueResponse(BaseModel):
+    work_view: WorkView
+    counts: dict[WorkView, int]
+    items: list[StaffQueueItem]
+    total: int
+    limit: int
+    offset: int
+
+
 class SimilarityQuery(BaseModel):
     """The case identity and date boundary come from the server's case snapshot."""
 
@@ -220,6 +241,11 @@ class BulkImportResponse(BaseModel):
     rows_read: int
     rows_inserted: int
     rows_skipped: int
+    duplicates: int
+    missing_ids: int
+    missing_narratives: int
+    invalid_rows: int
+    malformed_dates: int
     batches: int
     elapsed_seconds: float
 

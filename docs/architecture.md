@@ -176,11 +176,20 @@ endpoint ceiling. Redis uncertainty fails authentication closed. The existing
 aggregate limiter still uses synchronous Redis I/O with bounded socket timeouts;
 this remains a performance limit during a slow Redis response.
 
-Wire contracts use Pydantic schemas separately from SQLModel rows. Queue endpoints
-filter/order/page in SQL and send narrative previews; detail endpoints load the
-full case. Several charts use database aggregates. Other observability endpoints
-load unbounded rows into Python, and the analytics page makes serial graph calls;
-these need workload measurements and query limits before scale claims.
+The staff queue computes [work views](api_reference.md#staff-queue-views) in SQL.
+It checks the latest draft, recorded decision and current classification and
+resolution jobs. The same statement returns counts and a page of previews,
+including counts for an empty page. The queue checks lease expiration
+against the database clock. A missing ID alone cannot establish that an
+older row came from staff. [New public imports](api_reference.md#public-report-import)
+require an ID. The public view uses a separate query that
+skips job and review joins. Only the detail page displays the full narrative.
+
+The dashboard and analytics page share cached summaries. A company scorecard
+uses one PostgreSQL aggregate request. Some model observability endpoints
+still load unbounded rows into Python. Measure those queries before making
+scale claims. Displayed cache limits bound how long the client can reuse a
+successful response. They say nothing about when a graph or vector index was rebuilt.
 
 ## Telemetry and verification
 

@@ -1,6 +1,6 @@
 # Product scope and evidence
 
-Reviewed 2026-10-17. This is a prototype for complaint triage and response review,
+Reviewed 2026-12-30. This is a prototype for complaint triage and response review,
 not a system that establishes whether a consumer's underlying problem was solved.
 
 ## Initial user hypothesis
@@ -38,12 +38,17 @@ complaint names Example Credit Bureau and contains no real identifying details.
 
 1. A staff user submits the synthetic narrative in **Intake** and opens the saved
    case.
-2. A reviewer finds it in the queue and inspects the classification alongside the
-   original text. Provider failure must be distinguished from a scored case.
+2. A reviewer opens **Triage Queue**. During processing, the case appears
+   under **In progress**. If classification fails, **Blocked** shows the reason.
+   The reviewer opens the case and records a manual classification against
+   the original text. Reports with CFPB IDs remain in **Public reports**.
+   Check the origin of older records marked **Source unconfirmed**.
 3. The reviewer checks available evidence and saves a staff-authored response
    that proposes investigation. The reviewer can also revise a generated draft.
-4. A reviewer reads the exact saved text, compares revisions if needed, and
-   approves that version. Export produces the approved text and records the action.
+4. Another staff member opens **Ready for staff**, reads the latest saved
+   text, compares revisions if needed and approves that version. A draft
+   written for earlier inputs needs a new revision. Export produces the
+   approved text and records the action.
 5. A staff reviewer records simulated delivery. When the exercise ends, they
    close the case with an explicit outcome and reason.
 

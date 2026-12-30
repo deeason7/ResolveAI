@@ -1,11 +1,7 @@
-"""
-LLMOps Observatory — the dashboard about the models themselves.
+"""Show recorded activity, estimated costs and available violation details.
 
-Every model call the workers make lands in llm_logs with provider, tokens,
-cost and latency; this page is that telemetry made visible: what the AI
-spends, where calls route (local vs cloud vs fail-closed), how slow each
-operation is, how the classifier's output mix moves, and every guardrail
-violation the engine has caught.
+Some attempts do not produce a log entry. Empty filters cannot establish
+that a request succeeded or that an automated check ran.
 """
 
 from __future__ import annotations
@@ -17,6 +13,7 @@ import streamlit as st
 import api_client
 import tour
 from api_client import ApiError
+from freshness import refresh_control
 from theme import PLOT_MARGIN, SENTIMENT_COLORS
 
 WINDOW_DAYS = 90
@@ -40,25 +37,24 @@ def _summary_cards(costs: dict, routing: dict) -> None:
     fail_closed = by_provider.get("none", 0)
 
     cards = st.columns(4)
-    cards[0].metric(f"Spend ({WINDOW_DAYS}d)", f"${costs['total_cost_usd']:.4f}")
-    cards[1].metric("Model calls", f"{costs['total_calls']:,}")
+    cards[0].metric(f"Estimated cost ({WINDOW_DAYS}d)", f"${costs['total_cost_usd']:.4f}")
+    cards[1].metric("Logged calls", f"{costs['total_calls']:,}")
     cards[2].metric(
         "Local share",
         f"{(local / total * 100):.0f}%" if total else "n/a",
-        help="Calls served by the local fine-tuned SLM (ollama) instead of cloud",
+        help="Share of records labelled with the Ollama provider.",
     )
     cards[3].metric(
-        "Fail-closed events",
+        "No provider result",
         f"{fail_closed:,}",
-        help="Calls where no provider answered — the deterministic fallback "
-        "flagged maximum severity for human review instead of guessing",
+        help="Records labelled with provider none. An outage does not assign an urgency.",
     )
 
 
 def _cost_chart(costs: dict) -> None:
-    st.subheader("Token spend")
+    st.subheader("Estimated token costs")
     if not costs["points"]:
-        st.info("No model calls in this window.")
+        st.info("No calls logged in this window.")
         return
     df = pd.DataFrame(costs["points"])
     fig = px.bar(
@@ -93,7 +89,7 @@ def _cost_chart(costs: dict) -> None:
 def _routing_pie(routing: dict) -> None:
     st.subheader("Call routing")
     if not routing["items"]:
-        st.info("No model calls in this window.")
+        st.info("No calls logged in this window.")
         return
     df = pd.DataFrame(routing["items"])
     df["slice"] = df.apply(
@@ -110,8 +106,7 @@ def _routing_pie(routing: dict) -> None:
     fig.update_layout(margin=PLOT_MARGIN, height=320)
     st.plotly_chart(fig, width="stretch")
     st.caption(
-        "`none` = deterministic fail-closed path (no provider answered); "
-        "`(fallback)` marks cloud calls covering for an unavailable local model."
+        "A `none` record has no provider result. The fallback marker comes from the call log."
     )
 
 
@@ -139,9 +134,7 @@ def _latency_bars(latency: dict) -> None:
     )
     fig.update_layout(margin=PLOT_MARGIN, height=320, xaxis_title=None)
     st.plotly_chart(fig, width="stretch")
-    st.caption(
-        "Log scale on purpose — local CPU inference and cloud calls differ by orders of magnitude."
-    )
+    st.caption("The logarithmic scale shows the median and 95th percentile of recorded latency.")
 
 
 def _drift_area(drift: dict) -> None:
@@ -161,17 +154,22 @@ def _drift_area(drift: dict) -> None:
     fig.update_layout(margin=PLOT_MARGIN, height=320, xaxis_title=None, yaxis_title=None)
     st.plotly_chart(fig, width="stretch")
     st.caption(
-        "Bucketed by when the classify call ran (not the complaint's event date) — "
-        "a shifting mix here is drift worth investigating."
+        "Grouped by classification time. The mix can change with incoming complaints "
+        "even if model quality stays the same."
     )
 
 
-def _violation_log() -> None:
+def _violation_log(*, refresh: bool) -> None:
     st.subheader("Guardrail violation log")
     layer = st.selectbox("Layer", GUARDRAIL_LAYERS)
-    data = api_client.llmops_guardrails(layer=None if layer == "all" else layer)
+    selected = None if layer == "all" else layer
+    if refresh:
+        api_client.llmops_guardrails.clear(layer=selected)
+    data = api_client.llmops_guardrails(layer=selected)
     if not data["items"]:
-        st.info("No guardrail violations recorded — drafts have been passing clean.")
+        st.info(
+            "No recorded violations match this filter. Some checks may have been skipped or unavailable."
+        )
         return
     df = pd.DataFrame(data["items"])[
         ["created_at", "layer", "code", "message", "version", "guardrail_status", "complaint_id"]
@@ -195,6 +193,19 @@ def _violation_log() -> None:
 
 st.title("🔬 LLMOps Observatory")
 tour.render("llmops")
+refresh = refresh_control(
+    "Refresh metrics",
+    "Model call summaries and recorded violations",
+    api_client.CACHE_TTL_MONITORING_S,
+)
+if refresh:
+    for summary in (
+        api_client.llmops_costs,
+        api_client.llmops_routing,
+        api_client.llmops_latency,
+        api_client.llmops_drift,
+    ):
+        summary.clear(days=WINDOW_DAYS)
 
 try:
     costs = api_client.llmops_costs(days=WINDOW_DAYS)
@@ -213,7 +224,7 @@ try:
 
     _drift_area(api_client.llmops_drift(days=WINDOW_DAYS))
     st.divider()
-    _violation_log()
+    _violation_log(refresh=refresh)
 except ApiError as exc:
     if exc.status_code == 401:
         st.warning("Session expired — please sign in again.")

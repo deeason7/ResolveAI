@@ -26,12 +26,69 @@ bulk import additionally requires the `admin` role.
 | Method | Path | Returns | Notes |
 |---|---|---|---|
 | GET | `/` | Paginated list | Filters: `status`, `product`, `company`, `state`; `limit`/`offset` |
-| GET | `/queue` | Priority-sorted triage page | Actionable statuses by default; filters incl. `urgency_min/max` (422 if min>max); 200-char previews |
+| GET | `/queue` | Priority-sorted triage page | General queue by default, optional staff `work_view`, urgency range and 200-character previews |
 | GET | `/{id}` | Full complaint | 404 unknown id |
 | GET | `/{id}/similar` | Earlier public reports | Bounded vector ranking with canonical PostgreSQL excerpts, optional `product` filter; `limit` 1–10; **503 if the similarity subsystem is down** (page degrades, complaint still loads) |
 | PATCH | `/{id}/classification` | 200 + updated complaint | **Staff.** Send `expected_case_version`, `sentiment`, `intent`, `urgency` (1–5) and `reason` (1–500 characters). A stale case, approved response, or current draft awaiting review returns 409. |
 | POST | `/` | 201 + complaint | Commits complaint + classification job atomically; optional `Idempotency-Key` |
-| POST | `/bulk-import` | Import counts | **Admin.** Server-local CSV path, sandboxed to mounted data dirs; idempotent |
+| POST | `/bulk-import` | Import counts | **Admin.** [Normalized CSV](#public-report-import) in the mounted data directories |
+
+### Staff queue views
+
+A request without `work_view` retains the general queue for older clients
+and viewers. It can include public imports, in-progress cases and cases
+awaiting help. An explicit `status` replaces its default status selection.
+
+Analysts and administrators can request
+`GET /api/v1/complaints/queue?work_view=ready&limit=25`. The server echoes
+`work_view`, supplies `work_reason` and `next_action` on each row, and returns
+`counts` for the matching staff views. The public view counts imports separately.
+`total` is the selected view's size before paging. A viewer requesting staff
+guidance receives 403. An unrecognized view returns 422.
+
+| View | Scope |
+|---|---|
+| `ready` | Triage, prepare or review a response, simulate delivery or record an outcome |
+| `blocked` | Failed or expired work, unavailable classification, rejected or outdated drafts and records needing inspection |
+| `processing` | A queued or running classification or drafting job for the current case and input versions |
+| `completed` | Cases closed with a recorded outcome, including an explicit unknown outcome |
+| `history` | Earlier approvals without verified outcomes |
+| `public` | Historical records with a CFPB import ID, regardless of priority |
+
+A nonblank CFPB ID identifies an import. Older files could create rows
+without one. The queue marks an unclassified record **Source unconfirmed**
+when its classification is pending or unknown and it has no current
+classification or drafting job and no draft. Check the source before
+working on it. No historical ID or assignment is inferred.
+
+Derived indexing jobs and attempts for older versions have no effect on
+these groups. Staff filters apply before counts, ordering and pagination.
+Priority and urgency descend with nulls last, then creation time and ID
+ascend. Counts and rows come from a single statement. Another request can
+observe later changes. A queue suggestion never authorizes a write. Open
+the case to check the current text, inputs and permitted actions.
+
+### Public report import
+
+The admin endpoint reads a normalized UTF-8 CSV with unique column names.
+It requires `complaint_id` and `consumer_complaint_narrative`. A trimmed
+ID identifies one report. The first successfully inserted row wins.
+Repeating an ID never replaces the saved fields or creates a staff case.
+
+- `rows_read = rows_inserted + duplicates + rows_skipped`.
+- `rows_skipped = missing_ids + missing_narratives + invalid_rows`. Incorrect
+  field counts and NUL bytes count as invalid. For well-formed rows the
+  importer checks for a blank ID first, then a blank narrative, then fields
+  longer than their storage limits.
+- `malformed_dates` counts nonempty, unparseable dates on insert attempts,
+  including duplicates. It overlaps the counts above. Blank and invalid
+  dates stay unknown. An ISO timestamp with an offset converts to UTC.
+- `batches` counts committed groups of accepted rows. The default API batch
+  size is 10,000. Smaller SQL statements within the group share a transaction.
+  Bad headers or unreadable CSV return 422. Earlier committed batches survive.
+  Correct the input and replay it with the same IDs.
+
+### Classification and retrieval
 
 Manual classification advances the case and input versions and records the actor
 and reason. It can run during a provider outage. The `classification_outcome`

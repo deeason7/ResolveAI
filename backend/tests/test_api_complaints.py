@@ -7,15 +7,19 @@ pytest tmp_path so we don't have to write into the container's
 """
 
 import csv
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.models.complaint import ClassificationState, ComplaintStatus
+from app.models.job import Job, JobKind, JobStatus
+from app.models.resolution import GuardrailStatus, Resolution
 from app.models.user import UserRole
 
 REGISTER_URL = "/api/v1/auth/register"
@@ -304,7 +308,7 @@ class TestBulkImport:
             )
             w.writerow(
                 {
-                    "complaint_id": "",  # missing source id → still ingestible (NULL allowed)
+                    "complaint_id": "",  # cannot distinguish it from a staff submission on replay
                     "consumer_complaint_narrative": "Funds transfer never reached the recipient.",
                     "product": "Money transfer",
                     "sub_product": "",
@@ -325,13 +329,42 @@ class TestBulkImport:
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["rows_read"] == 3
-        assert body["rows_inserted"] == 3
-        assert body["rows_skipped"] == 0
+        assert body["rows_inserted"] == 2
+        assert body["duplicates"] == 0
+        assert body["rows_skipped"] == body["missing_ids"] == 1
+        assert body["missing_narratives"] == body["invalid_rows"] == 0
+        assert body["malformed_dates"] == 0
         assert body["batches"] == 1
 
         # Verify they're actually in the listing
         listed = await client.get(COMPLAINTS_URL, headers=_auth(admin_token))
-        assert listed.json()["total"] == 3
+        assert listed.json()["total"] == 2
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b"",
+            b"consumer_complaint_narrative\nNo source column\n",
+            b"complaint_id,complaint_id,consumer_complaint_narrative\n1,2,Example\n",
+            b"complaint_id,consumer_complaint_narrative\n1,\xff\n",
+            b'complaint_id,consumer_complaint_narrative\n1,"unfinished\n',
+        ],
+    )
+    async def test_unreadable_format_rejected_without_echoing_data(
+        self, client, admin_token, tmp_path, monkeypatch, content
+    ):
+        from app.api.routes import complaints as cr
+
+        monkeypatch.setattr(cr, "ALLOWED_IMPORT_ROOTS", (tmp_path,))
+        path = tmp_path / "internal.csv"
+        path.write_bytes(content)
+        response = await client.post(
+            BULK_IMPORT_URL, json={"path": str(path)}, headers=_auth(admin_token)
+        )
+        assert response.status_code == 422
+        assert "CSV" in response.json()["detail"]
+        assert str(path) not in response.text
+        assert "unfinished" not in response.text
 
     async def test_import_is_idempotent(
         self, client: AsyncClient, admin_token: str, tmp_path: Path, monkeypatch
@@ -387,7 +420,9 @@ class TestBulkImport:
         )
         assert second.status_code == 200
         assert second.json()["rows_read"] == 1
-        assert second.json()["rows_inserted"] == 0  # ON CONFLICT skipped it
+        assert second.json()["rows_inserted"] == 0
+        assert second.json()["duplicates"] == 1
+        assert second.json()["rows_skipped"] == 0
 
 
 # ── triage queue ──────────────────────────────────────────────────────────────
@@ -421,6 +456,210 @@ async def _seed_queue(*complaints) -> None:
 
 
 QUEUE_URL = "/api/v1/complaints/queue"
+
+
+def _work_case(**kwargs):
+    return _queued(**{"classification_outcome": ClassificationState.manual, **kwargs})
+
+
+def _work_job(case, kind=JobKind.resolution, **kwargs):
+    return Job(
+        complaint_id=case.id,
+        kind=kind,
+        idempotency_key=f"{case.id}-{kind}",
+        case_version=case.case_version,
+        input_revision=case.input_revision,
+        **kwargs,
+    )
+
+
+class TestStaffQueue:
+    async def test_legacy_viewer_contract_does_not_expose_staff_advice(self, client, viewer_token):
+        await _seed_queue(_work_case(cfpb_complaint_id="public"))
+        base = await client.get(QUEUE_URL, headers=_auth(viewer_token))
+        assert base.status_code == 200
+        assert set(base.json()) == {"items", "total", "limit", "offset"}
+        assert "work_reason" not in base.json()["items"][0]
+        for view in ("ready", "blocked", "processing", "completed", "history", "public"):
+            denied = await client.get(
+                QUEUE_URL, params={"work_view": view}, headers=_auth(viewer_token)
+            )
+            assert denied.status_code == 403
+        assert (await client.get(QUEUE_URL, params={"work_view": "ready"})).status_code == 401
+
+    async def test_filters_apply_before_paging_and_equal_scores_have_stable_order(
+        self, client, analyst_token
+    ):
+        when = datetime(2026, 1, 1)
+        cases = [_work_case(company="Bank", created_at=when) for _ in range(3)]
+        await _seed_queue(
+            *cases,
+            _work_case(company="Bank", cfpb_complaint_id="public", priority_score=1),
+            _work_case(company="Bank", status=ComplaintStatus.resolved, priority_score=1),
+            _work_case(company="Other", priority_score=1),
+        )
+        found = []
+        params = {"work_view": "ready", "limit": 1, "company": "Bank"}
+        for offset in range(4):
+            response = await client.get(
+                QUEUE_URL, params={**params, "offset": offset}, headers=_auth(analyst_token)
+            )
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["work_view"] == "ready" and data["total"] == 3
+            assert data["counts"] == {
+                "ready": 3,
+                "blocked": 0,
+                "processing": 0,
+                "completed": 0,
+                "history": 1,
+            }
+            found.extend(row["id"] for row in data["items"])
+        assert found == sorted(str(c.id) for c in cases)
+        for view, reason in (("public", "Public report"), ("history", "Legacy outcome unknown")):
+            page = await client.get(
+                QUEUE_URL, params={**params, "work_view": view}, headers=_auth(analyst_token)
+            )
+            assert page.json()["total"] == 1
+            assert page.json()["items"][0]["work_reason"] == reason
+        filtered = await client.get(
+            QUEUE_URL, params={**params, "status": "pending"}, headers=_auth(analyst_token)
+        )
+        assert filtered.json()["total"] == 0 and not filtered.json()["items"]
+        invalid = await client.get(
+            QUEUE_URL, params={"work_view": "other"}, headers=_auth(analyst_token)
+        )
+        assert invalid.status_code == 422
+
+    async def test_unattributed_rows_need_inspection_before_triage(self, client, admin_token):
+        pending = ComplaintStatus.pending
+        await _seed_queue(
+            _queued(company="Orphan", status=pending),
+            _queued(company="Legacy", classification_outcome=ClassificationState.legacy_unknown),
+            _queued(company="Blank", cfpb_complaint_id=" \t ", status=pending),
+            _work_case(company="Staff", status=ComplaintStatus.classified),
+        )
+        blocked = await client.get(
+            QUEUE_URL, params={"work_view": "blocked"}, headers=_auth(admin_token)
+        )
+        data = blocked.json()
+        assert data["counts"]["ready"] == 1
+        assert {item["company"] for item in data["items"]} == {"Orphan", "Legacy", "Blank"}
+        assert {item["work_reason"] for item in data["items"]} == {"Source unconfirmed"}
+        public = await client.get(
+            QUEUE_URL, params={"work_view": "public"}, headers=_auth(admin_token)
+        )
+        assert public.json()["total"] == 0
+
+    async def test_only_current_foreground_jobs_determine_work(self, client, admin_token):
+        from uuid import uuid4
+
+        failed = _work_case(company="Failed", status=ComplaintStatus.needs_review)
+        old = _work_case(company="Old", case_version=3, input_revision=2)
+        active = _work_case(company="Active", status=ComplaintStatus.escalated)
+        retry = _work_case(
+            company="Retry",
+            status=ComplaintStatus.pending,
+            classification_outcome=ClassificationState.unavailable,
+        )
+        expired = _work_case(company="Expired", status=ComplaintStatus.agent_triggered)
+        index = _work_case(company="Index")
+        await _seed_queue(failed, old, active, retry, expired, index)
+        old_job = _work_job(old, status=JobStatus.failed)
+        old_job.case_version -= 1
+        different_inputs = _work_job(old, JobKind.classification)
+        different_inputs.input_revision -= 1
+        await _seed_queue(
+            _work_job(
+                failed,
+                status=JobStatus.failed,
+                last_error_code="internal",
+                payload={"feedback": "private"},
+            ),
+            old_job,
+            different_inputs,
+            _work_job(active),
+            _work_job(retry, JobKind.classification),
+            _work_job(index, JobKind.index, status=JobStatus.failed),
+            _work_job(
+                expired,
+                status=JobStatus.running,
+                lease_token=uuid4(),
+                heartbeat_at=datetime.utcnow() - timedelta(hours=2),
+                lease_expires_at=datetime.utcnow() - timedelta(hours=1),
+            ),
+        )
+        for view, expected in (
+            ("ready", {"Old", "Index"}),
+            ("processing", {"Active", "Retry"}),
+            ("blocked", {"Expired", "Failed"}),
+        ):
+            response = await client.get(
+                QUEUE_URL, params={"work_view": view}, headers=_auth(admin_token)
+            )
+            assert response.status_code == 200, response.text
+            rows = response.json()["items"]
+            assert {r["company"] for r in rows} == expected
+            assert all(r["work_reason"] and r["next_action"] for r in rows)
+            assert all(
+                word not in response.text
+                for word in ("private", "internal", "lease_token", "payload")
+            )
+            if view == "blocked":
+                assert {r["work_reason"] for r in rows} == {
+                    "Worker lease expired",
+                    "Drafting failed",
+                }
+
+    async def test_latest_revision_and_unknown_history_have_separate_paths(
+        self, client, analyst_token
+    ):
+        stale = _work_case(company="Stale", status=ComplaintStatus.draft_ready, input_revision=2)
+        good = _work_case(company="Current", status=ComplaintStatus.draft_ready, input_revision=2)
+        bad = _work_case(company="Checks", status=ComplaintStatus.needs_review)
+        await _seed_queue(
+            stale,
+            good,
+            bad,
+            _work_case(company="Orphan", status=ComplaintStatus.agent_triggered),
+            _work_case(company="Approval missing", status=ComplaintStatus.response_approved),
+            _work_case(company="Legacy", legacy_approval_outcome_unknown=True),
+        )
+        await _seed_queue(
+            Resolution(
+                complaint_id=stale.id, draft_text="Stale", guardrail_status=GuardrailStatus.passed
+            ),
+            Resolution(
+                complaint_id=good.id, draft_text="Replaced", guardrail_status=GuardrailStatus.failed
+            ),
+            Resolution(
+                complaint_id=good.id,
+                draft_text="Current",
+                version=2,
+                input_revision=2,
+                guardrail_status=GuardrailStatus.passed,
+            ),
+            Resolution(
+                complaint_id=bad.id, draft_text="Failed", guardrail_status=GuardrailStatus.failed
+            ),
+        )
+        ready = await client.get(
+            QUEUE_URL, params={"work_view": "ready"}, headers=_auth(analyst_token)
+        )
+        (current,) = ready.json()["items"]
+        assert (
+            current["company"] == "Current" and current["next_action"] == "Review the latest text"
+        )
+        assert ready.json()["counts"]["history"] == 1
+        blocked = await client.get(
+            QUEUE_URL, params={"work_view": "blocked"}, headers=_auth(analyst_token)
+        )
+        assert {r["company"]: r["next_action"] for r in blocked.json()["items"]} == {
+            "Stale": "Save a new revision",
+            "Orphan": "Write a response manually",
+            "Checks": "Inspect checks and revise",
+            "Approval missing": "Check the recorded decision",
+        }
 
 
 class TestTriageQueue:
